@@ -59,6 +59,10 @@ export default function AdminSettingsPage() {
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [settings, setSettings] = useState<SettingsData>({})
+  // Değeri kayıtlı olan gizli alanlar (değerleri sunucudan hiç gelmez)
+  const [secretsSet, setSecretsSet] = useState<string[]>([])
+  const secretPlaceholder = (key: string, fallback: string) =>
+    secretsSet.includes(key) ? '•••••• kayıtlı (değiştirmek için yeni değer girin)' : fallback
 
   useEffect(() => {
     fetchSettings()
@@ -70,18 +74,21 @@ export default function AdminSettingsPage() {
       setIsLoading(true)
       
       // Cache bypass için timestamp ekle
+      const token = localStorage.getItem('token')
       const response = await fetch(`/api/settings?t=${Date.now()}`, {
         cache: 'no-store',
         headers: {
           'Cache-Control': 'no-cache',
-          'Pragma': 'no-cache'
+          'Pragma': 'no-cache',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
       })
       if (!response.ok) {
         throw new Error('Ayarlar yüklenirken bir hata oluştu')
       }
       
-      const data = await response.json()
+      const { _secretsSet, ...data } = await response.json()
+      setSecretsSet(Array.isArray(_secretsSet) ? _secretsSet : [])
       setSettings(data)
     } catch (error) {
       console.error('Error fetching settings:', error)
@@ -119,41 +126,6 @@ export default function AdminSettingsPage() {
     } catch (error) {
       console.error('Error testing Ziraat:', error)
       setError(error instanceof Error ? error.message : 'Ziraat test edilemedi')
-    } finally {
-      setIsSaving(false)
-    }
-  }
-
-  const handleTestMock = async () => {
-    try {
-      setIsSaving(true)
-      setError(null)
-
-      const token = localStorage.getItem('token')
-      const response = await fetch('/api/admin/test-mock', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          amount: 1.00, // 1 TL test ödemesi
-          orderId: `TEST-${Date.now()}`
-        })
-      })
-
-      if (!response.ok) {
-        const errorData = await response.json()
-        throw new Error(errorData.error || 'Mock test edilemedi')
-      }
-
-      const result = await response.json()
-      alert(`Mock test başarılı! Redirect URL: ${result.redirectUrl}`)
-      // Mock ödeme sayfasını aç
-      window.open(result.redirectUrl, '_blank')
-    } catch (error) {
-      console.error('Error testing Mock:', error)
-      setError(error instanceof Error ? error.message : 'Mock test edilemedi')
     } finally {
       setIsSaving(false)
     }
@@ -490,7 +462,8 @@ export default function AdminSettingsPage() {
                   type="password"
                   value={settings.email?.smtpPassword || ''}
                   onChange={(e) => updateSetting('email', 'smtpPassword', e.target.value)}
-                  className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent touch-manipulation text-base"
+                  placeholder={secretPlaceholder('email.smtpPassword', '')}
+className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent touch-manipulation text-base"
                 />
               </div>
               <div>
@@ -565,7 +538,8 @@ export default function AdminSettingsPage() {
                       type="password"
                       value={settings.payment?.stripeSecretKey || ''}
                       onChange={(e) => updateSetting('payment', 'stripeSecretKey', e.target.value)}
-                      className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent touch-manipulation text-base"
+                      placeholder={secretPlaceholder('payment.stripeSecretKey', '')}
+className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent touch-manipulation text-base"
                     />
                   </div>
                 </div>
@@ -604,7 +578,8 @@ export default function AdminSettingsPage() {
                       type="password"
                       value={settings.payment?.paypalSecret || ''}
                       onChange={(e) => updateSetting('payment', 'paypalSecret', e.target.value)}
-                      className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent touch-manipulation text-base"
+                      placeholder={secretPlaceholder('payment.paypalSecret', '')}
+className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent touch-manipulation text-base"
                     />
                   </div>
                 </div>
@@ -698,7 +673,7 @@ export default function AdminSettingsPage() {
                       type="password"
                       value={settings.payment?.ziraatProvPassword || ''}
                       onChange={(e) => updateSetting('payment', 'ziraatProvPassword', e.target.value)}
-                      placeholder="Prov Şifre"
+                      placeholder={secretPlaceholder('payment.ziraatProvPassword', 'Prov Şifre')}
                       className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent touch-manipulation text-base"
                     />
                   </div>
@@ -711,7 +686,7 @@ export default function AdminSettingsPage() {
                       type="password"
                       value={settings.payment?.ziraatStoreKey || ''}
                       onChange={(e) => updateSetting('payment', 'ziraatStoreKey', e.target.value)}
-                      placeholder="Store Key (Mağaza Anahtarı)"
+                      placeholder={secretPlaceholder('payment.ziraatStoreKey', 'Store Key (Mağaza Anahtarı)')}
                       className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent touch-manipulation text-base"
                     />
                   </div>
@@ -747,13 +722,6 @@ export default function AdminSettingsPage() {
                     className="w-full sm:w-auto bg-green-600 text-white px-4 py-3 rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed touch-manipulation min-h-[44px]"
                   >
                     Ziraat Ayarlarını Test Et
-                  </button>
-                  <button
-                    onClick={handleTestMock}
-                    disabled={isSaving}
-                    className="w-full sm:w-auto bg-purple-600 text-white px-4 py-3 rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed touch-manipulation min-h-[44px]"
-                  >
-                    Mock Ödeme Test Et
                   </button>
                 </div>
               </div>

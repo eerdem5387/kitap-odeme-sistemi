@@ -1,441 +1,260 @@
 'use client'
 
-// KALICI ÇÖZÜM: Static generation'ı kapat
-export const dynamic = 'force-dynamic'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ShoppingBag, Landmark, Download, AlertTriangle, CheckCircle2, Wallet, ChevronRight, RefreshCw } from 'lucide-react'
+import type { AdminOrderRow } from '@/lib/admin-orders'
+import {
+    PageHeader, Card, Button, SearchInput, Segmented, StatCard, EmptyState, TableSkeleton,
+    adminFetch, formatTRY, relativeTime, formatDate, normalize, downloadCsv, toast, useIncremental, useConfirm, cx
+} from '@/components/admin/ui'
+import { PaymentStateBadge, matchesFilter, friendlyReason, type OrderFilter } from '@/components/admin/payment-status'
+import OrderDrawer from '@/components/admin/OrderDrawer'
 
-import { useState, useEffect } from 'react'
-import Link from 'next/link'
-import { 
-  ShoppingCart, 
-  Eye, 
-  Package, 
-  DollarSign, 
-  MoreHorizontal, 
-  CheckCircle2, 
-  Clock, 
-  Truck, 
-  XCircle, 
-  AlertCircle,
-  Search,
-  Filter
-} from 'lucide-react'
-
-interface Order {
-  id: string
-  orderNumber: string
-  status: string
-  paymentStatus: string
-  finalAmount: number
-  createdAt: string
-  failureReason?: string | null
-  studentName?: string | null
-  guestCustomerName?: string | null
-  guestCustomerEmail?: string | null
-  user?: {
-    name: string
-    email: string
-  } | null
-  items: Array<{
-    id: string
-    quantity: number
-    product: {
-      name: string
-      images: string[]
-    }
-    variation?: {
-      attributes: Array<{
-        attributeValue: {
-          value: string
-          price?: number | null
-          attribute: {
-            name: string
-          }
-        }
-      }>
-    }
-  }>
-  _count?: {
-    items: number
-  }
-}
-
-const TABS = [
-  { id: 'all', label: 'Tümü' },
-  { id: 'PENDING', label: 'Beklemede' },
-  { id: 'CONFIRMED', label: 'Onaylanan' },
-  { id: 'SHIPPED', label: 'Kargoda' },
-  { id: 'DELIVERED', label: 'Teslim Edilen' },
-  { id: 'CANCELLED', label: 'İptal' },
+const FILTERS: { value: OrderFilter; label: string }[] = [
+    { value: 'active', label: 'Tümü' },
+    { value: 'paid', label: 'Ödendi' },
+    { value: 'unpaid', label: 'Ödenmedi' },
+    { value: 'review', label: 'Kontrol gerekli' },
+    { value: 'archive', label: 'Arşiv' }
 ]
 
+const FILTER_HINT: Record<OrderFilter, string> = {
+    active: 'Başka siparişte ödenmiş eski denemeler ve iptaller Arşiv sekmesinde.',
+    paid: 'Ödemesi alınmış siparişler.',
+    unpaid: 'Banka reddetti ya da veli ödemeyi tamamlamadı. Aynı öğrenci sonradan ödediyse burada görünmez.',
+    review: 'Mükerrer ödeme veya bankada para çekilmiş ama onaylanmamış siparişler.',
+    archive: 'Sonradan başka siparişle ödenen başarısız denemeler ve iptal edilen siparişler. İşlem gerekmez.'
+}
+
 export default function AdminOrdersPage() {
-  const [orders, setOrders] = useState<Order[]>([])
-  const [filteredOrders, setFilteredOrders] = useState<Order[]>([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [activeTab, setActiveTab] = useState('all')
-  const [searchTerm, setSearchTerm] = useState('')
-  const [currentPage, setCurrentPage] = useState(1)
-  const [itemsPerPage] = useState(10)
-  const [fetchError, setFetchError] = useState<string | null>(null)
+    const [orders, setOrders] = useState<AdminOrderRow[] | null>(null)
+    const [error, setError] = useState<string | null>(null)
+    const [filter, setFilter] = useState<OrderFilter>('active')
+    const [query, setQuery] = useState('')
+    const [product, setProduct] = useState('')
+    const [openId, setOpenId] = useState<string | null>(null)
+    const [syncing, setSyncing] = useState<string | null>(null)
+    const { confirm, dialog } = useConfirm()
 
-  // Fetch Orders
-  const fetchOrders = async () => {
-    try {
-      setIsLoading(true)
-      setFetchError(null)
-      const token = localStorage.getItem('token')
-      if (!token) {
-        setFetchError('Oturum bulunamadı. Lütfen tekrar giriş yapın.')
-        return
-      }
+    const load = useCallback(async () => {
+        try {
+            setError(null)
+            setOrders(await adminFetch<AdminOrderRow[]>('/api/admin/orders'))
+        } catch (e: any) {
+            setError(e.message)
+        }
+    }, [])
 
-      const response = await fetch('/api/admin/orders', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
+    useEffect(() => { load() }, [load])
 
-      const data = await response.json().catch(() => ({}))
+    const products = useMemo(() => {
+        const set = new Set<string>()
+        orders?.forEach(o => o.items.forEach(i => set.add(i.name)))
+        return Array.from(set).filter(n => !n.includes('(silindi)')).sort((a, b) => a.localeCompare(b, 'tr', { numeric: true }))
+    }, [orders])
 
-      if (!response.ok) {
-        setOrders([])
-        setFetchError(typeof data?.error === 'string' ? data.error : 'Siparişler yüklenemedi.')
-        return
-      }
+    const searched = useMemo(() => {
+        if (!orders) return []
+        const q = normalize(query.trim())
+        return orders.filter(o => {
+            if (product && !o.items.some(i => i.name === product)) return false
+            if (!q) return true
+            const hay = normalize([o.orderNumber, o.customer.name, o.customer.email, o.customer.phone, ...o.students, ...o.items.map(i => i.name)].join(' '))
+            return q.split(/\s+/).every(part => hay.includes(part))
+        })
+    }, [orders, query, product])
 
-      if (Array.isArray(data)) {
-        setOrders(data)
-      } else {
-        setOrders([])
-        setFetchError('Geçersiz yanıt formatı.')
-      }
-    } catch (error) {
-      console.error('Error:', error)
-      setOrders([])
-      setFetchError('Siparişler yüklenirken bir hata oluştu.')
-    } finally {
-      setIsLoading(false)
-    }
-  }
+    const counts = useMemo(() => {
+        const c: Record<OrderFilter, number> = { active: 0, paid: 0, unpaid: 0, review: 0, archive: 0 }
+        for (const o of searched) for (const f of FILTERS) if (matchesFilter(o.view.state, f.value)) c[f.value]++
+        return c
+    }, [searched])
 
-  useEffect(() => {
-    fetchOrders()
-  }, [])
+    const filtered = useMemo(() => searched.filter(o => matchesFilter(o.view.state, filter)), [searched, filter])
+    const { visible, hasMore, more, remaining } = useIncremental(filtered, 50)
 
-  // Filter Logic
-  useEffect(() => {
-    let result = [...orders]
+    const stats = useMemo(() => {
+        const all = orders || []
+        const paid = all.filter(o => o.paymentStatus === 'COMPLETED' && o.status !== 'CANCELLED')
+        const today = new Date().toDateString()
+        const paidToday = paid.filter(o => o.paidAt && new Date(o.paidAt).toDateString() === today)
+        return {
+            revenue: paid.reduce((s, o) => s + o.amount, 0),
+            paidCount: paid.length,
+            todayRevenue: paidToday.reduce((s, o) => s + o.amount, 0),
+            todayCount: paidToday.length,
+            unpaid: all.filter(o => matchesFilter(o.view.state, 'unpaid')).length,
+            review: all.filter(o => matchesFilter(o.view.state, 'review')).length
+        }
+    }, [orders])
 
-    // Tab Filter
-    if (activeTab !== 'all') {
-      result = result.filter(order => order.status === activeTab)
-    }
+    const openOrder = orders?.find(o => o.id === openId) || null
 
-    // Search Filter
-    if (searchTerm) {
-      const lowerTerm = searchTerm.toLowerCase()
-      const name = (o: Order) => (o.guestCustomerName ?? o.user?.name ?? '').toLowerCase()
-      const email = (o: Order) => (o.guestCustomerEmail ?? o.user?.email ?? '').toLowerCase()
-      result = result.filter(order =>
-        order.orderNumber.toLowerCase().includes(lowerTerm) ||
-        name(order).includes(lowerTerm) ||
-        email(order).includes(lowerTerm) ||
-        (order.studentName || '').toLowerCase().includes(lowerTerm)
-      )
+    const openByNumber = (n: string) => {
+        const o = orders?.find(x => x.orderNumber === n)
+        if (o) setOpenId(o.id)
     }
 
-    setFilteredOrders(result)
-    setCurrentPage(1)
-  }, [orders, activeTab, searchTerm])
-
-  // Pagination
-  const totalPages = Math.ceil(filteredOrders.length / itemsPerPage)
-  const currentData = filteredOrders.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage
-  )
-
-  // Status Badge Component
-  const StatusBadge = ({ status, type = 'order' }: { status: string, type?: 'order' | 'payment' }) => {
-    const orderConfig = {
-      PENDING: { color: 'bg-amber-50 text-amber-700 border-amber-100', icon: Clock, label: 'Beklemede' },
-      CONFIRMED: { color: 'bg-blue-50 text-blue-700 border-blue-100', icon: CheckCircle2, label: 'Onaylandı' },
-      SHIPPED: { color: 'bg-purple-50 text-purple-700 border-purple-100', icon: Truck, label: 'Kargoda' },
-      DELIVERED: { color: 'bg-green-50 text-green-700 border-green-100', icon: Package, label: 'Teslim Edildi' },
-      CANCELLED: { color: 'bg-red-50 text-red-700 border-red-100', icon: XCircle, label: 'İptal' },
-    }
-
-    const paymentConfig = {
-      PENDING: { color: 'bg-amber-50 text-amber-700 border-amber-100', icon: Clock, label: 'Ödeme Bekleniyor' },
-      COMPLETED: { color: 'bg-green-50 text-green-700 border-green-100', icon: CheckCircle2, label: 'Ödendi' },
-      FAILED: { color: 'bg-red-50 text-red-700 border-red-100', icon: AlertCircle, label: 'Banka Reddetti' }
-    }
-
-    const config = type === 'payment' ? paymentConfig : orderConfig
-    const statusKey = status as keyof typeof config
-    const style = config[statusKey] || { color: 'bg-gray-50 text-gray-700', icon: Clock, label: status }
-    const Icon = style.icon
-
-    return (
-      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${style.color}`}>
-        <Icon className="w-3 h-3 mr-1.5" />
-        {style.label}
-      </span>
-    )
-  }
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-      </div>
-    )
-  }
-
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-      <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 tracking-tight">Sipariş Yönetimi</h1>
-          <p className="text-gray-500 mt-1">Toplam {filteredOrders.length} sipariş</p>
-        </div>
-        <button
-          type="button"
-          onClick={async () => {
-            if (!confirm('Başarılı ödemesi olan mükerrer bekleyen siparişler iptal edilsin mi?')) return
-            try {
-              const token = localStorage.getItem('token')
-              if (!token) return
-              const res = await fetch('/api/admin/payments/reconcile', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${token}`
-                },
-                body: JSON.stringify({ mode: 'cleanup_retries' })
-              })
-              const data = await res.json()
-              if (!res.ok) throw new Error(data.error || 'İşlem başarısız')
-              alert(`Temizlendi: ${data.cancelledCount || 0} mükerrer bekleyen sipariş`)
-              window.location.reload()
-            } catch (e: any) {
-              alert(e?.message || 'Temizlik hatası')
+    const bankSync = async () => {
+        const ok = await confirm({
+            title: 'Ödenmemiş siparişler bankaya sorulsun mu?',
+            message: 'Son 60 gündeki "Ödenmedi" ve "Kontrol gerekli" siparişler tek tek Ziraat Bankası\'na sorulur. Bankanın ödendi dediği siparişler otomatik olarak "Ödendi" yapılır. Bu işlem birkaç dakika sürebilir.',
+            confirmLabel: 'Başlat'
+        })
+        if (!ok) return
+        let offset = 0
+        let fixed = 0
+        try {
+            for (let i = 0; i < 50; i++) {
+                setSyncing(offset ? `${offset} sipariş kontrol edildi…` : 'Bankaya bağlanılıyor…')
+                const r = await adminFetch<any>('/api/admin/orders/bank-sync', { method: 'POST', body: JSON.stringify({ days: 60, offset }) })
+                if (r.error) { toast(r.error, 'error'); break }
+                fixed += r.fixed || 0
+                if (!r.remaining || r.nextOffset == null) {
+                    toast(fixed ? `${fixed} siparişin ödemesi bankada bulundu ve güncellendi.` : `${r.total} sipariş kontrol edildi. Bankada ödenmiş görünen sipariş yok.`, fixed ? 'success' : 'info')
+                    break
+                }
+                offset = r.nextOffset
             }
-          }}
-          className="px-4 py-2 text-sm border border-gray-200 rounded-lg bg-white hover:bg-gray-50 text-gray-700"
-        >
-          Mükerrer bekleyenleri temizle
-        </button>
-      </div>
+        } catch (e: any) {
+            toast(e.message, 'error')
+        } finally {
+            setSyncing(null)
+            load()
+        }
+    }
 
-      {fetchError && (
-        <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-lg flex items-center gap-2">
-          <AlertCircle className="h-5 w-5 flex-shrink-0" />
-          <span>{fetchError}</span>
-          <button type="button" onClick={() => fetchOrders()} className="ml-auto text-sm font-medium underline">Tekrar dene</button>
-        </div>
-      )}
+    const exportCsv = () => {
+        downloadCsv(`siparisler-${new Date().toISOString().slice(0, 10)}.csv`, [
+            ['Sipariş No', 'Tarih', 'Öğrenci', 'Veli', 'E-posta', 'Telefon', 'Ürün', 'Tutar', 'Ödeme durumu', 'Açıklama'],
+            ...filtered.map(o => [
+                o.orderNumber, formatDate(o.createdAt), o.students.join(', '), o.customer.name, o.customer.email, o.customer.phone || '',
+                o.items.map(i => i.name + (i.variant ? ` (${i.variant})` : '')).join(', '), o.amount.toFixed(2).replace('.', ','),
+                o.view.label, o.view.detail || ''
+            ])
+        ])
+    }
 
-      {/* Controls */}
-      <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 space-y-4">
-        {/* Tabs */}
-        <div className="flex overflow-x-auto pb-2 sm:pb-0 gap-2 no-scrollbar">
-          {TABS.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-all ${
-                activeTab === tab.id
-                  ? 'bg-gray-900 text-white shadow-md'
-                  : 'bg-gray-50 text-gray-600 hover:bg-gray-100'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+    return (
+        <div className="mx-auto max-w-7xl">
+            <PageHeader
+                title="Siparişler"
+                description="Her siparişin gerçek ödeme durumu. Bir satıra tıklayarak ayrıntıları ve ödeme geçmişini görün."
+                actions={<>
+                    <Button variant="ghost" icon={<RefreshCw className="h-4 w-4" />} onClick={() => { setOrders(null); load() }}>Yenile</Button>
+                    <Button icon={<Download className="h-4 w-4" />} onClick={exportCsv} disabled={!filtered.length}>Excel&apos;e aktar</Button>
+                    <Button variant="primary" icon={<Landmark className="h-4 w-4" />} loading={!!syncing} onClick={bankSync}>
+                        {syncing || 'Bankadan doğrula'}
+                    </Button>
+                </>}
+            />
 
-        {/* Search */}
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
-          <input 
-            type="text" 
-            placeholder="Sipariş No, Öğrenci, Müşteri veya E-posta ara..." 
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-10 pr-4 py-2.5 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
-          />
-        </div>
-      </div>
+            <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <StatCard label="Toplam tahsilat" value={formatTRY(Math.round(stats.revenue))} hint={`${stats.paidCount} ödenmiş sipariş`} icon={<Wallet className="h-4 w-4" />} tone="green" />
+                <StatCard label="Bugün" value={formatTRY(Math.round(stats.todayRevenue))} hint={`${stats.todayCount} ödeme`} icon={<CheckCircle2 className="h-4 w-4" />} tone="blue" />
+                <StatCard label="Ödenmedi" value={stats.unpaid} hint="Veliyle iletişim gerekebilir" icon={<ShoppingBag className="h-4 w-4" />} tone="amber"
+                    onClick={() => setFilter('unpaid')} active={filter === 'unpaid'} />
+                <StatCard label="Kontrol gerekli" value={stats.review} hint="Mükerrer veya onaysız ödeme" icon={<AlertTriangle className="h-4 w-4" />} tone={stats.review ? 'red' : 'gray'}
+                    onClick={() => setFilter('review')} active={filter === 'review'} />
+            </div>
 
-      {/* Table / Cards */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-        {/* Desktop Table */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-gray-50 border-b border-gray-100">
-              <tr>
-                <th className="px-6 py-4 font-semibold text-gray-600">Sipariş No</th>
-                <th className="px-6 py-4 font-semibold text-gray-600">Öğrenci</th>
-                <th className="px-6 py-4 font-semibold text-gray-600">Müşteri</th>
-                <th className="px-6 py-4 font-semibold text-gray-600">Tutar</th>
-                <th className="px-6 py-4 font-semibold text-gray-600">Durum</th>
-                <th className="px-6 py-4 font-semibold text-gray-600">Ödeme</th>
-                <th className="px-6 py-4 font-semibold text-gray-600">Banka Notu</th>
-                <th className="px-6 py-4 font-semibold text-gray-600">Tarih</th>
-                <th className="px-6 py-4 font-semibold text-gray-600 text-right">İşlem</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-50">
-              {currentData.length > 0 ? (
-                currentData.map((order) => (
-                  <tr 
-                    key={order.id} 
-                    className="hover:bg-blue-50/30 transition-colors group cursor-pointer"
-                    onClick={() => window.location.href = `/admin/orders/${order.id}`}
-                  >
-                    <td className="px-6 py-4 font-medium text-gray-900">
-                      #{order.orderNumber}
-                      <div className="text-xs text-gray-500 font-normal mt-0.5">
-                        {order._count?.items || order.items.length} ürün
-                      </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="font-medium text-gray-900">{order.studentName || '—'}</div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="font-medium text-gray-900">{order.guestCustomerName ?? order.user?.name ?? '—'}</div>
-                      <div className="text-xs text-gray-500">{order.guestCustomerEmail ?? order.user?.email ?? '—'}</div>
-                    </td>
-                    <td className="px-6 py-4 font-medium text-gray-900">
-                      ₺{Number(order.finalAmount).toLocaleString('tr-TR')}
-                    </td>
-                    <td className="px-6 py-4">
-                      <StatusBadge status={order.status} />
-                    </td>
-                    <td className="px-6 py-4">
-                      <StatusBadge status={order.paymentStatus} type="payment" />
-                    </td>
-                    <td className="px-6 py-4 max-w-[220px]">
-                      {order.failureReason ? (
-                        <span className="text-xs text-red-700 bg-red-50 border border-red-100 rounded-md px-2 py-1 inline-block leading-snug">
-                          {order.failureReason}
-                        </span>
-                      ) : (
-                        <span className="text-xs text-gray-400">—</span>
-                      )}
-                    </td>
-                    <td className="px-6 py-4 text-gray-500">
-                      {new Date(order.createdAt).toLocaleDateString('tr-TR')}
-                      <div className="text-xs text-gray-400">
-                        {new Date(order.createdAt).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <Link
-                        href={`/admin/orders/${order.id}`}
-                        className="inline-flex items-center justify-center w-8 h-8 rounded-full hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <Eye className="w-4 h-4" />
-                      </Link>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={9} className="px-6 py-12 text-center text-gray-500">
-                    <div className="flex flex-col items-center justify-center">
-                      <ShoppingCart className="h-10 w-10 text-gray-300 mb-3" />
-                      <p>Sipariş bulunamadı.</p>
+            <Card padded={false}>
+                <div className="flex flex-col gap-3 border-b border-slate-100 p-4 2xl:flex-row 2xl:items-center 2xl:justify-between">
+                    <Segmented options={FILTERS.map(f => ({ ...f, count: counts[f.value] }))} value={filter} onChange={setFilter} />
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                        <select
+                            value={product}
+                            onChange={e => setProduct(e.target.value)}
+                            className="h-10 rounded-lg border-0 bg-white pl-3 pr-8 text-sm text-slate-700 ring-1 ring-inset ring-slate-200 focus:ring-2 focus:ring-slate-900/20 sm:w-56"
+                        >
+                            <option value="">Tüm ürünler</option>
+                            {products.map(p => <option key={p} value={p}>{p}</option>)}
+                        </select>
+                        <SearchInput value={query} onChange={setQuery} placeholder="Öğrenci, veli, telefon, sipariş no…" className="sm:w-72 xl:w-64" />
                     </div>
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+                </div>
+                <p className="border-b border-slate-100 bg-slate-50/50 px-5 py-2.5 text-xs text-slate-500">{FILTER_HINT[filter]}</p>
 
-        {/* Mobile Cards */}
-        <div className="md:hidden divide-y divide-gray-100">
-          {currentData.length > 0 ? (
-            currentData.map((order) => (
-              <button
-                key={order.id}
-                onClick={() => window.location.href = `/admin/orders/${order.id}`}
-                className="w-full text-left px-4 py-3 flex flex-col gap-2 active:bg-gray-50"
-              >
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-semibold text-gray-900">
-                      #{order.orderNumber}
-                    </p>
-                    <p className="text-xs text-gray-500">
-                      {order._count?.items || order.items.length} ürün • ₺{Number(order.finalAmount).toLocaleString('tr-TR')}
-                      {order.items.some(item => item.variation) && (
-                        <span className="ml-1 text-blue-600">• Varyasyonlu</span>
-                      )}
-                    </p>
-                  </div>
-                  <StatusBadge status={order.status} />
-                </div>
-                <div className="flex justify-between items-center text-xs text-gray-500">
-                  <span>
-                    {order.studentName ? `Öğrenci: ${order.studentName}` : (order.guestCustomerName ?? order.user?.name ?? '—')}
-                  </span>
-                  <span>
-                    {new Date(order.createdAt).toLocaleDateString('tr-TR')}{' '}
-                    {new Date(order.createdAt).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between mt-1">
-                  <StatusBadge status={order.paymentStatus} type="payment" />
-                  <span className="inline-flex items-center text-xs text-blue-600">
-                    Detayı Gör
-                    <Eye className="h-3 w-3 ml-1" />
-                  </span>
-                </div>
-                {order.failureReason && (
-                  <p className="text-xs text-red-700 bg-red-50 border border-red-100 rounded-md px-2 py-1 mt-1">
-                    {order.failureReason}
-                  </p>
+                {error ? (
+                    <EmptyState icon={<AlertTriangle className="h-6 w-6" />} title="Siparişler yüklenemedi" description={error} action={<Button onClick={load}>Tekrar dene</Button>} />
+                ) : !orders ? (
+                    <TableSkeleton />
+                ) : filtered.length === 0 ? (
+                    <EmptyState icon={<ShoppingBag className="h-6 w-6" />} title="Bu görünümde sipariş yok" description={query ? 'Aramanızla eşleşen sipariş bulunamadı.' : undefined} />
+                ) : (
+                    <>
+                        {/* Masaüstü tablo */}
+                        <div className="hidden md:block">
+                            <table className="w-full text-sm">
+                                <thead>
+                                    <tr className="text-left text-xs font-medium uppercase tracking-wide text-slate-400">
+                                        <th className="px-5 py-3 font-medium">Öğrenci / Ürün</th>
+                                        <th className="px-3 py-3 font-medium">Veli</th>
+                                        <th className="px-3 py-3 text-right font-medium">Tutar</th>
+                                        <th className="px-3 py-3 font-medium">Ödeme</th>
+                                        <th className="px-3 py-3 font-medium">Tarih</th>
+                                        <th className="w-10" />
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {visible.map(o => (
+                                        <tr key={o.id} onClick={() => setOpenId(o.id)} className={cx('group cursor-pointer transition-colors hover:bg-slate-50', o.view.state === 'PAID_IN_OTHER_ORDER' && 'opacity-60')}>
+                                            <td className="max-w-[320px] px-5 py-3.5">
+                                                <p className="truncate font-medium text-slate-900">{o.students.join(', ') || o.items[0]?.variant || '—'}</p>
+                                                <p className="truncate text-xs text-slate-500">{o.items.map(i => i.name).join(', ')}</p>
+                                            </td>
+                                            <td className="max-w-[220px] px-3 py-3.5">
+                                                <p className="truncate text-slate-700">{o.customer.name}</p>
+                                                <p className="truncate text-xs text-slate-400">{o.customer.phone || o.customer.email}</p>
+                                            </td>
+                                            <td className="whitespace-nowrap px-3 py-3.5 text-right font-medium tabular-nums text-slate-900">{formatTRY(o.amount)}</td>
+                                            <td className="px-3 py-3.5">
+                                                <PaymentStateBadge state={o.view.state} label={o.view.label} />
+                                                {o.view.state === 'DECLINED' && o.view.detail && (
+                                                    <p className="mt-1 max-w-[220px] truncate text-xs text-slate-500" title={o.view.detail}>{friendlyReason(o.view.detail)}</p>
+                                                )}
+                                                {o.view.state === 'PAID_IN_OTHER_ORDER' && o.view.relatedOrderNumbers?.[0] && (
+                                                    <p className="mt-1 font-mono text-[11px] text-slate-400">→ {o.view.relatedOrderNumbers[0]}</p>
+                                                )}
+                                            </td>
+                                            <td className="whitespace-nowrap px-3 py-3.5 text-slate-500" title={formatDate(o.createdAt)}>{relativeTime(o.createdAt)}</td>
+                                            <td className="pr-4"><ChevronRight className="h-4 w-4 text-slate-300 group-hover:text-slate-500" /></td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        {/* Mobil liste */}
+                        <ul className="divide-y divide-slate-100 md:hidden">
+                            {visible.map(o => (
+                                <li key={o.id}>
+                                    <button onClick={() => setOpenId(o.id)} className="flex w-full items-start justify-between gap-3 px-4 py-3.5 text-left active:bg-slate-50">
+                                        <div className="min-w-0">
+                                            <p className="truncate font-medium text-slate-900">{o.students.join(', ') || o.customer.name}</p>
+                                            <p className="truncate text-xs text-slate-500">{o.items.map(i => i.name).join(', ')}</p>
+                                            <div className="mt-2"><PaymentStateBadge state={o.view.state} label={o.view.label} /></div>
+                                        </div>
+                                        <div className="shrink-0 text-right">
+                                            <p className="font-medium tabular-nums text-slate-900">{formatTRY(o.amount)}</p>
+                                            <p className="mt-1 text-xs text-slate-400">{relativeTime(o.createdAt)}</p>
+                                        </div>
+                                    </button>
+                                </li>
+                            ))}
+                        </ul>
+
+                        {hasMore && (
+                            <div className="border-t border-slate-100 p-3 text-center">
+                                <Button variant="ghost" onClick={more}>Daha fazla göster ({remaining})</Button>
+                            </div>
+                        )}
+                    </>
                 )}
-              </button>
-            ))
-          ) : (
-            <div className="px-4 py-8 text-center text-gray-500">
-              <div className="flex flex-col items-center justify-center">
-                <ShoppingCart className="h-10 w-10 text-gray-300 mb-3" />
-                <p>Sipariş bulunamadı.</p>
-              </div>
-            </div>
-          )}
-        </div>
+            </Card>
 
-        {/* Pagination */}
-        {totalPages > 1 && (
-          <div className="bg-gray-50 px-6 py-4 border-t border-gray-100 flex items-center justify-between">
-            <div className="text-sm text-gray-500">
-              Sayfa <span className="font-medium text-gray-900">{currentPage}</span> / {totalPages}
-            </div>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
-                disabled={currentPage === 1}
-                className="px-4 py-2 border border-gray-300 rounded-lg bg-white text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                Önceki
-              </button>
-              <button
-                onClick={() => setCurrentPage(Math.min(totalPages, currentPage + 1))}
-                disabled={currentPage === totalPages}
-                className="px-4 py-2 border border-gray-300 rounded-lg bg-white text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                Sonraki
-              </button>
-            </div>
-          </div>
-        )}
+            <OrderDrawer order={openOrder} onClose={() => setOpenId(null)} onOpenOrderNumber={openByNumber} onChanged={load} />
+            {dialog}
         </div>
-    </div>
-  )
-} 
+    )
+}

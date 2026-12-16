@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
+import { updateProduct } from '@/lib/product-save'
 import { z } from 'zod'
 
 const createProductSchema = z.object({
@@ -84,7 +85,6 @@ export async function GET(request: NextRequest) {
             console.log('=== ADMIN PRODUCTS API CALLED ===')
 
             const authHeader = request.headers.get('authorization')
-            console.log('Auth header:', authHeader)
 
             if (!authHeader || !authHeader.startsWith('Bearer ')) {
                 console.log('Auth error: Invalid authorization header')
@@ -95,11 +95,9 @@ export async function GET(request: NextRequest) {
             }
 
             const token = authHeader.substring(7)
-            console.log('Token:', token)
 
             // JWT token'ı doğrula
             const decodedToken = verifyToken(token)
-            console.log('Decoded token:', decodedToken)
 
             if (!decodedToken) {
                 console.log('Token verification failed')
@@ -231,16 +229,23 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
     try {
+        // Sadece admin ürün ekleyebilir
+        const auth = request.headers.get('authorization')
+        const decoded = auth?.startsWith('Bearer ') ? verifyToken(auth.substring(7)) : null
+        if (!decoded || decoded.role !== 'ADMIN') {
+            return NextResponse.json({ error: 'Admin yetkisi gerekli' }, { status: decoded ? 403 : 401 })
+        }
+
         const body = await request.json()
         console.log('=== PRODUCT CREATE API CALLED ===')
-        console.log('Request body:', body)
 
         const productData = createProductSchema.parse(body)
         console.log('Parsed product data:', productData)
 
         // Benzersiz slug oluştur
         const baseSlug = productData.name
-            .toLowerCase()
+            .toLocaleLowerCase('tr-TR')
+            .replace(/ı/g, 'i').replace(/ş/g, 's').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ç/g, 'c')
             .replace(/[^a-z0-9\s-]/g, '')
             .replace(/\s+/g, '-')
             .replace(/-+/g, '-')
@@ -295,72 +300,9 @@ export async function POST(request: NextRequest) {
             }
         })
 
-        // Eğer varyasyonlu ürünse varyasyonları ekle
+        // Varyasyonlu ürünse seçenekleri toplu ve hızlı şekilde ekle
         if (productData.productType === 'VARIABLE' && productVariations && productVariations.length > 0) {
-            for (const variationData of productVariations) {
-                // Stock değerini kontrol et: string olarak "-1" gelebilir veya number olarak -1
-                const stockValue = typeof variationData.stock === 'string' 
-                    ? (variationData.stock === '-1' || variationData.stock.trim() === '-1' ? -1 : parseInt(variationData.stock || '0'))
-                    : (variationData.stock === -1 ? -1 : parseInt(variationData.stock?.toString() || '0'))
-                
-                // Önce varyasyonu oluştur
-                const variation = await prisma.productVariation.create({
-                    data: {
-                        productId: product.id,
-                        sku: variationData.sku || undefined,
-                        price: parseFloat(variationData.price),
-                        stock: stockValue
-                    }
-                })
-
-                // Varyasyon özelliklerini ekle
-                for (const attr of variationData.attributes) {
-                    // Yeni format: attributeId ve attributeValueId kullanılıyor
-                    if (attr.attributeId && attr.attributeValueId) {
-                        // Doğrudan ID'lerle bağla
-                        await prisma.productVariationAttribute.create({
-                            data: {
-                                variationId: variation.id,
-                                attributeValueId: attr.attributeValueId
-                            }
-                        })
-                    } else if (attr.name && attr.value) {
-                        // Eski format desteği (backward compatibility)
-                        let attributeValue = await prisma.productAttributeValue.findFirst({
-                            where: {
-                                attribute: { name: attr.name },
-                                value: attr.value
-                            }
-                        })
-
-                        if (!attributeValue) {
-                            let attribute = await prisma.productAttribute.findUnique({
-                                where: { name: attr.name }
-                            })
-
-                            if (!attribute) {
-                                attribute = await prisma.productAttribute.create({
-                                    data: { name: attr.name, type: 'SELECT' }
-                                })
-                            }
-
-                            attributeValue = await prisma.productAttributeValue.create({
-                                data: {
-                                    attributeId: attribute.id,
-                                    value: attr.value
-                                }
-                            })
-                        }
-
-                        await prisma.productVariationAttribute.create({
-                            data: {
-                                variationId: variation.id,
-                                attributeValueId: attributeValue.id
-                            }
-                        })
-                    }
-                }
-            }
+            await updateProduct(product.id, { ...productData, productType: 'VARIABLE', variations: productVariations } as any)
         }
 
         // Ürünü varyasyonlarla birlikte döndür
@@ -386,7 +328,6 @@ export async function POST(request: NextRequest) {
         if (error instanceof z.ZodError) {
             console.error('=== VALIDATION ERROR ===')
             console.error('Zod errors:', JSON.stringify(error.issues, null, 2))
-            console.error('Request body:', JSON.stringify(body, null, 2))
             return NextResponse.json(
                 { 
                     error: 'Geçersiz veri formatı', 

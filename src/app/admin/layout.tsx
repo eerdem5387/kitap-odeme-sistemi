@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic'
 import { ReactNode, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import AdminSidebar from '@/components/admin/AdminSidebar'
-import AdminHeader from '@/components/admin/AdminHeader'
+import { Toaster } from '@/components/admin/ui'
 import { safeLocalStorage, safeWindow, isClient } from '@/lib/browser-utils'
 
 interface AdminLayoutProps {
@@ -53,9 +53,9 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center">
+      <div className="min-h-screen bg-[#f6f7f9] flex items-center justify-center">
         <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
+          <div className="animate-spin rounded-full h-12 w-12 border-2 border-slate-200 border-t-slate-900 mx-auto"></div>
           <p className="mt-4 text-gray-600">Yükleniyor...</p>
         </div>
       </div>
@@ -64,9 +64,9 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
 
   if (!isAuthorized) {
     return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center">
+      <div className="min-h-screen bg-[#f6f7f9] flex items-center justify-center">
         <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
+          <div className="animate-spin rounded-full h-12 w-12 border-2 border-slate-200 border-t-slate-900 mx-auto"></div>
           <p className="mt-4 text-gray-600">Yönlendiriliyor...</p>
         </div>
       </div>
@@ -74,16 +74,12 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <AdminHeader />
-      <div className="flex">
-        <AdminSidebar />
-        <main className="flex-1 p-3 sm:p-4 lg:p-8 ml-0 lg:ml-64 mt-16 pb-20 lg:pb-8 w-0 min-w-0">
-          <div className="max-w-full overflow-x-hidden">
-            {children}
-          </div>
-        </main>
-      </div>
+    <div className="min-h-screen bg-[#f6f7f9] text-slate-900 antialiased">
+      <AdminSidebar />
+      <main className="min-w-0 px-4 pb-16 pt-20 sm:px-6 lg:ml-64 lg:px-10 lg:pt-10">
+        {children}
+      </main>
+      <Toaster />
     </div>
   )
-} 
+}

@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { requireAdmin, handleApiError } from '@/lib/error-handler'
 
 export async function PUT(
     request: NextRequest,
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
+        requireAdmin(request.headers.get('authorization'))
         const resolvedParams = await params
         const body = await request.json()
         const { isFeatured } = body
@@ -20,7 +22,6 @@ export async function PUT(
             product
         })
     } catch (error) {
-        console.error('Error updating product featured status:', error)
-        return NextResponse.json({ error: 'Ürün güncellenirken bir hata oluştu' }, { status: 500 })
+        return handleApiError(error)
     }
-} 
+}

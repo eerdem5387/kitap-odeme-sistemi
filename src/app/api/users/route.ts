@@ -10,7 +10,6 @@ export async function GET(request: NextRequest) {
 
         // Authorization header'dan token'ı al
         const authHeader = request.headers.get('authorization')
-        console.log('Auth header:', authHeader)
 
         if (!authHeader || !authHeader.startsWith('Bearer ')) {
             console.log('Auth error: Invalid authorization header')
@@ -21,11 +20,9 @@ export async function GET(request: NextRequest) {
         }
 
         const token = authHeader.substring(7)
-        console.log('Token:', token)
 
         // JWT token'ı doğrula
         const decodedToken = verifyToken(token)
-        console.log('Decoded token:', decodedToken)
 
         if (!decodedToken) {
             console.log('Token verification failed')

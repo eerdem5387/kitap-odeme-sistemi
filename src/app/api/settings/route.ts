@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod'
+import { requireAdmin, handleApiError } from '@/lib/error-handler'
+import { verifyToken } from '@/lib/auth'
 
 const updateSettingsSchema = z.object({
     settings: z.array(z.object({
@@ -11,19 +13,48 @@ const updateSettingsSchema = z.object({
     }))
 })
 
+// Ziyaretçilere açık olan kategoriler. Diğerleri (payment, email, security) sadece admin içindir.
+const PUBLIC_CATEGORIES = new Set(['general', 'shipping'])
+
+// Bu ayarların değeri hiçbir zaman API'den dışarı verilmez (admin'e bile).
+// Admin panelinde boş gösterilir; boş gönderilirse mevcut değer korunur.
+const SECRET_KEYS = new Set([
+    'payment.ziraatStoreKey',
+    'payment.ziraatProvPassword',
+    'payment.stripeSecretKey',
+    'payment.paypalSecret',
+    'email.smtpPassword'
+])
+
+const ALLOWED_CATEGORIES = new Set(['general', 'email', 'payment', 'shipping', 'security'])
+
+function isAdminRequest(request: NextRequest): boolean {
+    const header = request.headers.get('authorization')
+    if (!header?.startsWith('Bearer ')) return false
+    const payload = verifyToken(header.substring(7))
+    return payload?.role === 'ADMIN'
+}
+
 export async function GET(request: NextRequest) {
     try {
         const { searchParams } = new URL(request.url)
         const category = searchParams.get('category')
+        const isAdmin = isAdminRequest(request)
 
-        const where = category ? { category } : {}
+        if (category && !isAdmin && !PUBLIC_CATEGORIES.has(category)) {
+            return NextResponse.json({ error: 'Yetkisiz' }, { status: 403 })
+        }
+
+        const where = category
+            ? { category }
+            : isAdmin ? {} : { category: { in: Array.from(PUBLIC_CATEGORIES) } }
 
         const settings = await prisma.settings.findMany({
             where,
             orderBy: { category: 'asc' }
-        }).catch(() => {
-            return []
-        })
+        }).catch(() => [])
+
+        const secretsSet: string[] = []
 
         // Ayarları kategorilere göre grupla
         const groupedSettings = settings.reduce((acc, setting) => {
@@ -34,6 +65,12 @@ export async function GET(request: NextRequest) {
             // Key'den kategori ve alan adını çıkar (örn: "general.siteName" -> "siteName")
             const keyParts = setting.key.split('.')
             const fieldName = keyParts.length > 1 ? keyParts[1] : setting.key
+
+            if (SECRET_KEYS.has(setting.key)) {
+                if (setting.value) secretsSet.push(setting.key)
+                acc[setting.category][fieldName] = ''
+                return acc
+            }
 
             // Değeri tipine göre dönüştür
             let parsedValue: any = setting.value
@@ -53,11 +90,16 @@ export async function GET(request: NextRequest) {
             return acc
         }, {} as Record<string, any>)
 
+        if (isAdmin) {
+            const res = NextResponse.json({ ...groupedSettings, _secretsSet: secretsSet })
+            res.headers.set('Cache-Control', 'private, no-store')
+            return res
+        }
+
         const res = NextResponse.json(groupedSettings)
-        // Cache'i devre dışı bırak - ayarlar her zaman güncel olmalı
-        res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
-        res.headers.set('Pragma', 'no-cache')
-        res.headers.set('Expires', '0')
+        // Sadece herkese açık ayarlar önbelleğe alınır
+        res.headers.set('Cache-Control', 's-maxage=300, stale-while-revalidate=86400')
+        res.headers.set('Vary', 'Authorization')
         return res
     } catch (error) {
         return NextResponse.json({ error: 'Ayarlar getirilirken bir hata oluştu' }, { status: 500 })
@@ -66,17 +108,22 @@ export async function GET(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
     try {
+        requireAdmin(request.headers.get('authorization'))
+
         const body = await request.json()
         const { settings } = updateSettingsSchema.parse(body)
 
-        if (process.env.NODE_ENV === 'development') {
-          console.log('Updating settings:', settings.length, 'items')
-        }
+        const toSave = settings.filter(s => {
+            const category = s.category || s.key.split('.')[0]
+            if (!ALLOWED_CATEGORIES.has(category)) return false
+            // Gizli alan boş gönderildiyse "değiştirme" demektir
+            if (SECRET_KEYS.has(s.key) && s.value === '') return false
+            return true
+        })
 
-        // Mevcut ayarları güncelle veya yeni ayar ekle
         const results = await Promise.all(
-            settings.map(async (setting) => {
-                const result = await prisma.settings.upsert({
+            toSave.map(async (setting) => {
+                return await prisma.settings.upsert({
                     where: { key: setting.key },
                     update: {
                         value: setting.value,
@@ -90,30 +137,17 @@ export async function PUT(request: NextRequest) {
                         category: setting.category || 'general'
                     }
                 })
-                if (process.env.NODE_ENV === 'development') {
-                  console.log(`Upserted setting: ${setting.key} = ${setting.value}`)
-                }
-                return result
             })
         )
 
-        if (process.env.NODE_ENV === 'development') {
-          console.log('Settings updated successfully:', results.length, 'items')
-        }
-
-        const res = NextResponse.json({
+        return NextResponse.json({
             message: 'Ayarlar başarıyla güncellendi',
             updatedCount: results.length
         })
-        // Cache'i devre dışı bırak
-        res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
-        res.headers.set('Pragma', 'no-cache')
-        res.headers.set('Expires', '0')
-        return res
     } catch (error) {
         if (error instanceof z.ZodError) {
             return NextResponse.json({ error: 'Geçersiz veri formatı', details: (error as any).issues }, { status: 400 })
         }
-        return NextResponse.json({ error: 'Ayarlar güncellenirken bir hata oluştu' }, { status: 500 })
+        return handleApiError(error)
     }
-} 
+}

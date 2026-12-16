@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
-import { ziraatPaymentService } from '@/lib/ziraat-payment'
+import { reconcileOrderWithBank } from '@/lib/order-payment'
 import { randomBytes } from 'crypto'
 
 export const dynamic = 'force-dynamic'
@@ -23,7 +23,7 @@ async function markOrderPaid(params: {
     UPDATE orders
     SET "paymentStatus" = 'COMPLETED',
         status = 'CONFIRMED',
-        notes = ${params.note},
+        notes = CONCAT(COALESCE(notes, ''), CASE WHEN notes IS NULL OR notes = '' THEN '' ELSE E'\n' END, '[SİSTEM] ', ${params.note}),
         "updatedAt" = NOW()
     WHERE id = ${params.orderId}
       AND "paymentStatus" <> 'COMPLETED'
@@ -171,46 +171,21 @@ export async function POST(request: NextRequest) {
         continue
       }
 
-      // inquire / reconcile_pending
-      const inquiry = await ziraatPaymentService.inquireOrderStatus(order.id)
-      let markedPaid = false
-      let transactionId: string | undefined
-
-      if (inquiry.success && inquiry.paid && (mode === 'reconcile_pending' || body.apply === true)) {
-        transactionId = await markOrderPaid({
-          orderId: order.id,
-          amount: Number(order.finalAmount),
-          authCode: inquiry.authCode,
-          transId: inquiry.transId,
-          note: [
-            'Ziraat mutabakat (OrderStatusQuery).',
-            inquiry.authCode ? `AuthCode: ${inquiry.authCode}` : null,
-            inquiry.transId ? `TransId: ${inquiry.transId}` : null
-          ].filter(Boolean).join(' '),
-          gatewayResponse: JSON.stringify({
-            source: 'ziraat_order_status_query',
-            inquiry
-          })
-        })
-        markedPaid = true
-      }
-
+      // inquire / reconcile_pending: bankaya sor; sadece banka "ödendi" derse ve tutar tutarsa işaretle
+      const r: any = await reconcileOrderWithBank(order.id)
       results.push({
         orderId,
         orderNumber: order.orderNumber,
         studentName: order.studentName,
         inquiry: {
-          success: inquiry.success,
-          paid: inquiry.paid,
-          error: inquiry.error,
-          authCode: inquiry.authCode,
-          transId: inquiry.transId,
-          procReturnCode: inquiry.procReturnCode,
-          orderStatus: inquiry.orderStatus
+          success: r.bankState !== 'ERROR',
+          paid: r.bankState === 'PAID',
+          state: r.bankState,
+          error: r.bankState === 'ERROR' ? r.bankMessage : undefined
         },
-        markedPaid,
-        transactionId
+        markedPaid: !!r.changed
       })
+      if (r.bankState === 'ERROR' && results.length === 1 && targets.length > 1) break
 
       // Banka rate-limit için kısa bekleme
       await new Promise((r) => setTimeout(r, 200))

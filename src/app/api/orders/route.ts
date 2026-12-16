@@ -144,8 +144,16 @@ export async function POST(request: NextRequest) {
             throw new NotFoundError('Kullanıcı bulunamadı')
         }
 
+        // Miktar kontrolü
+        for (const item of items) {
+            if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 20) {
+                throw new ValidationError('Geçersiz adet')
+            }
+        }
+
         // Toplam tutarı hesapla
         let subtotal = 0
+        const pricedItems: { productId: string; variationId: string | null; quantity: number; unitPrice: number }[] = []
         for (const item of items) {
             if (item.variationId) {
                 const variation = await prisma.productVariation.findUnique({
@@ -157,7 +165,9 @@ export async function POST(request: NextRequest) {
                 if (variation.stock !== -1 && variation.stock < item.quantity) {
                     throw new ValidationError('Yetersiz stok (varyasyon)')
                 }
+                if (Number(variation.price) <= 0) throw new ValidationError('Ürün fiyatı tanımlı değil')
                 subtotal += Number(variation.price) * item.quantity
+                pricedItems.push({ productId: item.productId, variationId: item.variationId, quantity: item.quantity, unitPrice: Number(variation.price) })
             } else {
                 const product = await prisma.product.findUnique({
                     where: { id: item.productId },
@@ -168,7 +178,9 @@ export async function POST(request: NextRequest) {
                 if (product.stock !== -1 && product.stock < item.quantity) {
                     throw new ValidationError('Yetersiz stok')
                 }
+                if (Number(product.price) <= 0) throw new ValidationError('Ürün fiyatı tanımlı değil')
                 subtotal += Number(product.price) * item.quantity
+                pricedItems.push({ productId: item.productId, variationId: null, quantity: item.quantity, unitPrice: Number(product.price) })
             }
         }
 
@@ -180,7 +192,7 @@ export async function POST(request: NextRequest) {
                 prisma.settings.findUnique({ where: { key: 'shipping.freeShippingThreshold' } })
             ])
 
-            const defaultShippingCost = shippingCostSetting ? parseFloat(shippingCostSetting.value) : 29.99
+            const defaultShippingCost = shippingCostSetting ? parseFloat(shippingCostSetting.value) : 0
             const freeShippingThreshold = freeThresholdSetting ? parseFloat(freeThresholdSetting.value) : 500
 
             // Eğer eşik 0 veya NaN ise her zaman defaultShippingCost kullan
@@ -192,7 +204,7 @@ export async function POST(request: NextRequest) {
         } catch (e) {
             // Herhangi bir ayar okunamazsa eski davranışa geri dön
             console.error('Shipping settings read error, falling back to defaults:', e)
-            shippingFee = subtotal > 500 ? 0 : 29.99
+            shippingFee = 0
         }
 
         const taxAmount = 0
@@ -242,9 +254,9 @@ export async function POST(request: NextRequest) {
         } : {}
         const baseData = {
             userId: dbUser.id,
-            orderNumber: `ORD-${Date.now()}`,
-            status: 'PENDING',
-            paymentStatus: 'PENDING',
+            orderNumber: `ORD-${Date.now()}${Math.floor(Math.random() * 90 + 10)}`,
+            status: 'PENDING' as const,
+            paymentStatus: 'PENDING' as const,
             totalAmount: subtotal,
             shippingFee: shippingFee,
             taxAmount: taxAmount,
@@ -252,7 +264,7 @@ export async function POST(request: NextRequest) {
             finalAmount: finalAmount,
             shippingAddressId: shippingAddressRecord.id,
             billingAddressId: billingAddressRecord.id,
-            paymentMethod: 'CREDIT_CARD',
+            paymentMethod: 'CREDIT_CARD' as const,
             notes: notes || '',
             studentName: studentName.trim()
         }
@@ -278,45 +290,62 @@ export async function POST(request: NextRequest) {
             user: true,
             items: { include: { product: true } }
         } as const
+        const itemsCreate = pricedItems.map(it => ({
+            productId: it.productId,
+            variationId: it.variationId,
+            quantity: it.quantity,
+            unitPrice: it.unitPrice,
+            totalPrice: it.unitPrice * it.quantity
+        }))
+        const signature = (list: { productId: string; variationId: string | null; quantity: number }[]) =>
+            list.map(i => `${i.productId}:${i.variationId || ''}:${i.quantity}`).sort().join('|')
+
+        // Kart reddedilip tekrar denendiğinde yeni sipariş açmak yerine aynı ödenmemiş siparişi kullan.
+        // Böylece admin panelinde aynı öğrenci için onlarca "bekliyor" kaydı oluşmaz.
+        const recentUnpaid = await prisma.order.findMany({
+            where: {
+                userId: dbUser.id,
+                paymentStatus: { in: ['PENDING', 'FAILED'] },
+                status: 'PENDING',
+                createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }
+            },
+            select: { id: true, studentName: true, items: { select: { productId: true, variationId: true, quantity: true } } },
+            orderBy: { createdAt: 'desc' },
+            take: 10
+        })
+        const normalizedStudent = studentName.trim().toLocaleLowerCase('tr-TR')
+        const reusable = recentUnpaid.find(o =>
+            (o.studentName || '').trim().toLocaleLowerCase('tr-TR') === normalizedStudent &&
+            signature(o.items) === signature(pricedItems)
+        )
+        if (reusable) {
+            const { orderNumber: _keep, ...updatable } = baseData
+            const reused = await prisma.$transaction(async (tx) => {
+                await tx.orderItem.deleteMany({ where: { orderId: reusable.id } })
+                return tx.order.update({
+                    where: { id: reusable.id },
+                    data: { ...updatable, items: { create: itemsCreate } },
+                    select: orderSelect
+                })
+            })
+            return NextResponse.json(reused, { status: 200 })
+        }
+
         let order: { id: string; orderNumber: string; user: unknown; items: unknown; [key: string]: unknown }
         try {
             order = await prisma.order.create({
-                data: { ...baseData, ...guestData },
+                data: { ...baseData, ...guestData, items: { create: itemsCreate } },
                 select: orderSelect
             })
         } catch (createError: unknown) {
             const msg = String(createError instanceof Error ? createError.message : '')
             if (Object.keys(guestData).length > 0 && (msg.includes('column') || msg.includes('guestCustomer') || msg.includes('does not exist'))) {
                 order = await prisma.order.create({
-                    data: baseData,
+                    data: { ...baseData, items: { create: itemsCreate } },
                     select: orderSelect
                 })
             } else {
                 throw createError
-            }
-        }
-
-        // Sipariş kalemlerini oluştur
-        for (const item of items) {
-            let unitPrice = 0
-            if (item.variationId) {
-                const variation = await prisma.productVariation.findUnique({ where: { id: item.variationId }, select: { price: true } })
-                if (variation) unitPrice = Number(variation.price)
-            } else {
-                const product = await prisma.product.findUnique({ where: { id: item.productId }, select: { price: true } })
-                if (product) unitPrice = Number(product.price)
-            }
-            if (unitPrice > 0) {
-                await prisma.orderItem.create({
-                    data: {
-                        orderId: order.id,
-                        productId: item.productId,
-                        variationId: item.variationId || null,
-                        quantity: item.quantity,
-                        unitPrice: unitPrice,
-                        totalPrice: unitPrice * item.quantity
-                    }
-                })
             }
         }
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
 import { z } from 'zod'
+import { amountsMatch } from '@/lib/order-payment'
 import { ziraatPaymentService } from '@/lib/ziraat-payment'
 
 const paymentSchema = z.object({
@@ -43,6 +44,7 @@ export async function POST(request: NextRequest) {
                 userId: true,
                 finalAmount: true,
                 paymentStatus: true,
+                status: true,
                 user: {
                     select: { email: true, name: true, phone: true }
                 }
@@ -76,8 +78,12 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: 'Bu sipariş zaten ödenmiş' }, { status: 400 })
         }
 
-        // Tutar kontrolü
-        if (Number(order.finalAmount) !== paymentData.amount) {
+        if (order.status === 'CANCELLED') {
+            return NextResponse.json({ error: 'Bu sipariş iptal edilmiş. Lütfen yeni sipariş oluşturun.' }, { status: 400 })
+        }
+
+        // Tutar kontrolü (kuruş farkı toleransı)
+        if (!amountsMatch(Number(order.finalAmount), paymentData.amount)) {
             return NextResponse.json({ error: 'Ödeme tutarı uyuşmuyor' }, { status: 400 })
         }
 
@@ -90,7 +96,8 @@ export async function POST(request: NextRequest) {
             const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || `${protocol}://${host}`
             
             const ziraatResponse = await ziraatPaymentService.createPaymentRequest({
-                amount: paymentData.amount,
+                // Bankaya her zaman sunucudaki sipariş tutarı gönderilir
+                amount: Number(order.finalAmount),
                 orderId: order.id,
                 orderNumber: order.orderNumber,
                 successUrl: `${baseUrl}/api/payment/ziraat/callback`,
@@ -109,12 +116,10 @@ export async function POST(request: NextRequest) {
                 }, { status: 400 })
             }
 
-            await prisma.order.update({
-                where: { id: order.id },
-                data: {
-                    paymentStatus: 'PENDING',
-                    notes: 'Ziraat Bankası ödeme sayfasına yönlendirildi'
-                }
+            // Önceki başarısız deneme varsa yeni deneme için tekrar "bekliyor" yap (velinin notuna dokunma)
+            await prisma.order.updateMany({
+                where: { id: order.id, paymentStatus: { not: 'COMPLETED' } },
+                data: { paymentStatus: 'PENDING' }
             }).catch(() => null)
 
             // Frontend'e banka formunu post etmesi için gerekli verileri dön

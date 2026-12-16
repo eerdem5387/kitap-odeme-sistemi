@@ -1,536 +1,239 @@
 'use client'
 
-// KALICI ÇÖZÜM: Static generation'ı kapat
-export const dynamic = 'force-dynamic'
-
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { Plus, Edit, Trash2, Eye, Star, Search, Filter, ArrowUpDown, CheckCircle, XCircle } from 'lucide-react'
+import { useRouter } from 'next/navigation'
+import { Plus, Package, Star, Pencil, Trash2, ChevronUp, ChevronDown, AlertTriangle, ImageIcon, ExternalLink } from 'lucide-react'
+import {
+    PageHeader, Card, Button, SearchInput, Segmented, EmptyState, TableSkeleton, Toggle, Badge,
+    adminFetch, formatTRY, normalize, toast, useConfirm, cx
+} from '@/components/admin/ui'
 
-interface Product {
-  id: string
-  name: string
-  sku: string
-  slug: string
-  price: number
-  comparePrice?: number
-  stock: number
-  isActive: boolean
-  isFeatured: boolean
-  sortOrder: number
-  createdAt?: string
-  images?: string[]
-  category?: {
+interface ProductRow {
+    id: string
     name: string
-  }
-  _count: {
-    reviews: number
-  }
+    slug: string
+    image: string | null
+    category: { id: string; name: string } | null
+    productType: 'SIMPLE' | 'VARIABLE'
+    isActive: boolean
+    isFeatured: boolean
+    sortOrder: number
+    stock: number
+    price: number
+    minPrice: number
+    maxPrice: number
+    variationCount: number
+    paidVariationCount: number
+    paidCount: number
+    revenue: number
+    deleted: boolean
 }
 
+type View = 'active' | 'inactive' | 'deleted'
+
 export default function AdminProductsPage() {
-  const [products, setProducts] = useState<Product[]>([])
-  const [filteredProducts, setFilteredProducts] = useState<Product[]>([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [notification, setNotification] = useState<{ type: 'success' | 'error', message: string } | null>(null)
-  const [sortBy, setSortBy] = useState<'name' | 'price' | 'createdAt' | 'stock'>('createdAt')
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
-  
-  // Pagination state'leri
-  const [currentPage, setCurrentPage] = useState(1)
-  const [productsPerPage] = useState(10)
-  
-  // Arama ve filtreleme state'leri
-  const [searchTerm, setSearchTerm] = useState('')
-  const [categoryFilter, setCategoryFilter] = useState('all')
-  const [statusFilter, setStatusFilter] = useState('all')
-  const [stockFilter, setStockFilter] = useState('all')
+    const router = useRouter()
+    const [products, setProducts] = useState<ProductRow[] | null>(null)
+    const [error, setError] = useState<string | null>(null)
+    const [view, setView] = useState<View>('active')
+    const [query, setQuery] = useState('')
+    const [category, setCategory] = useState('')
+    const { confirm, dialog } = useConfirm()
 
-  // Toast notification gösterme fonksiyonu
-  const showNotification = (type: 'success' | 'error', message: string) => {
-    setNotification({ type, message })
-    setTimeout(() => setNotification(null), 3000)
-  }
+    const load = useCallback(async () => {
+        try {
+            setError(null)
+            setProducts(await adminFetch<ProductRow[]>('/api/admin/products'))
+        } catch (e: any) { setError(e.message) }
+    }, [])
+    useEffect(() => { load() }, [load])
 
-  // Ürün listesini yenileme fonksiyonu
-  const refreshProducts = async () => {
-    try {
-      setError(null)
-      setIsLoading(true)
-      
-      const token = localStorage.getItem('token')
-      if (!token) {
-        setError('Yetkilendirme gerekli')
-        setIsLoading(false)
-        return
-      }
+    const categories = useMemo(() => {
+        const m = new Map<string, string>()
+        products?.forEach(p => p.category && m.set(p.category.id, p.category.name))
+        return Array.from(m, ([id, name]) => ({ id, name }))
+    }, [products])
 
-      const response = await fetch(`/api/products?admin=true&t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Cache-Control': 'no-cache',
-          'Pragma': 'no-cache'
+    const inView = (p: ProductRow, v: View) => v === 'deleted' ? p.deleted : !p.deleted && (v === 'active' ? p.isActive : !p.isActive)
+    const counts = useMemo(() => ({
+        active: products?.filter(p => inView(p, 'active')).length || 0,
+        inactive: products?.filter(p => inView(p, 'inactive')).length || 0,
+        deleted: products?.filter(p => inView(p, 'deleted')).length || 0
+    }), [products])
+
+    const list = useMemo(() => {
+        const q = normalize(query.trim())
+        return (products || []).filter(p =>
+            inView(p, view) && (!category || p.category?.id === category) && (!q || normalize(p.name + ' ' + (p.category?.name || '')).includes(q))
+        )
+    }, [products, view, query, category])
+
+    const patch = (id: string, data: Partial<ProductRow>) => setProducts(ps => ps?.map(p => p.id === id ? { ...p, ...data } : p) || null)
+
+    const toggle = async (p: ProductRow, field: 'isActive' | 'isFeatured') => {
+        const next = !p[field]
+        patch(p.id, { [field]: next })
+        try {
+            await adminFetch(`/api/products/${p.id}/${field === 'isActive' ? 'active' : 'feature'}`, { method: 'PUT', body: JSON.stringify({ [field]: next }) })
+            toast(field === 'isActive' ? (next ? 'Ürün yayına alındı' : 'Ürün yayından kaldırıldı') : (next ? 'Ana sayfada öne çıkarıldı' : 'Öne çıkarma kaldırıldı'))
+        } catch (e: any) {
+            patch(p.id, { [field]: !next })
+            toast(e.message, 'error')
         }
-      })
-      
-      if (response.ok) {
-        const data = await response.json()
-        if (Array.isArray(data)) {
-          setProducts(data)
-        } else {
-          setProducts([])
-          setError('API\'den beklenmeyen veri formatı alındı')
-        }
-      } else {
-        setProducts([])
-        setError('Ürünler yüklenirken bir hata oluştu')
-      }
-    } catch (error) {
-      console.error('Error fetching products:', error)
-      setProducts([])
-      setError('Ürünler yüklenirken bir hata oluştu')
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    refreshProducts()
-    
-    // Global erişim için
-    ;(window as any).refreshAdminProducts = refreshProducts
-  }, [])
-
-  // Filtreleme ve arama fonksiyonu
-  useEffect(() => {
-    let filtered = [...products]
-
-    // Arama filtresi
-    if (searchTerm) {
-      filtered = filtered.filter(product =>
-        product.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        product.sku?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        product.category?.name.toLowerCase().includes(searchTerm.toLowerCase())
-      )
     }
 
-    // Kategori filtresi
-    if (categoryFilter !== 'all') {
-      filtered = filtered.filter(product => product.category?.name === categoryFilter)
-    }
-
-    // Durum filtresi
-    if (statusFilter !== 'all') {
-      if (statusFilter === 'active') {
-        filtered = filtered.filter(product => product.isActive)
-      } else if (statusFilter === 'inactive') {
-        filtered = filtered.filter(product => !product.isActive)
-      } else if (statusFilter === 'featured') {
-        filtered = filtered.filter(product => product.isFeatured)
-      }
-    }
-
-    // Stok filtresi
-    if (stockFilter !== 'all') {
-      if (stockFilter === 'inStock') {
-        filtered = filtered.filter(product => product.stock > 0)
-      } else if (stockFilter === 'outOfStock') {
-        filtered = filtered.filter(product => product.stock === 0)
-      } else if (stockFilter === 'lowStock') {
-        filtered = filtered.filter(product => product.stock > 0 && product.stock < 10)
-      }
-    }
-
-    // Sıralama
-    filtered.sort((a, b) => {
-      let aValue: any, bValue: any
-      
-      switch (sortBy) {
-        case 'name':
-          aValue = a.name.toLowerCase()
-          bValue = b.name.toLowerCase()
-          break
-        case 'price':
-          aValue = a.price
-          bValue = b.price
-          break
-        case 'stock':
-          aValue = a.stock
-          bValue = b.stock
-          break
-        case 'createdAt':
-        default:
-          aValue = new Date(a.createdAt || '').getTime()
-          bValue = new Date(b.createdAt || '').getTime()
-          break
-      }
-
-      if (sortOrder === 'asc') {
-        return aValue > bValue ? 1 : -1
-      } else {
-        return aValue < bValue ? 1 : -1
-      }
-    })
-
-    setFilteredProducts(filtered)
-    setCurrentPage(1)
-  }, [products, searchTerm, categoryFilter, statusFilter, stockFilter, sortBy, sortOrder])
-
-  // Pagination
-  const totalPages = Math.ceil(filteredProducts.length / productsPerPage)
-  const indexOfLastProduct = currentPage * productsPerPage
-  const indexOfFirstProduct = indexOfLastProduct - productsPerPage
-  const currentProducts = filteredProducts.slice(indexOfFirstProduct, indexOfLastProduct)
-
-  // Benzersiz kategorileri al
-  const uniqueCategories = Array.from(new Set(products.map(p => p.category?.name).filter(Boolean)))
-
-  // Ürün Silme
-  const handleDeleteProduct = async (productId: string) => {
-    if (confirm('Bu ürünü silmek istediğinizden emin misiniz?')) {
-      try {
-        const token = localStorage.getItem('token')
-        if (!token) return
-
-        const response = await fetch(`/api/products/${productId}`, {
-          method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${token}` }
+    const move = async (index: number, dir: -1 | 1) => {
+        const target = index + dir
+        if (target < 0 || target >= list.length) return
+        const reordered = [...list]
+        ;[reordered[index], reordered[target]] = [reordered[target], reordered[index]]
+        const updates = reordered.map((p, i) => ({ id: p.id, sortOrder: (i + 1) * 10 })).filter(u => list.find(p => p.id === u.id)?.sortOrder !== u.sortOrder)
+        setProducts(ps => {
+            if (!ps) return ps
+            const m = new Map(updates.map(u => [u.id, u.sortOrder]))
+            return ps.map(p => m.has(p.id) ? { ...p, sortOrder: m.get(p.id)! } : p).sort((a, b) => a.sortOrder - b.sortOrder)
         })
-
-        if (response.ok) {
-          const data = await response.json().catch(() => ({}))
-
-          if (data.softDeleted) {
-            // Ürünü listede de gizle
-            setProducts(products.filter(p => p.id !== productId))
-            showNotification(
-              'success',
-              'Ürün geçmiş siparişlerde kullanıldığı için tamamen silinemedi, ancak katalogdan kaldırıldı.'
-            )
-          } else {
-            setProducts(products.filter(p => p.id !== productId))
-            showNotification('success', 'Ürün başarıyla silindi')
-          }
-        } else {
-          // API'den dönen hata mesajını göster
-          let errorMessage = 'Ürün silinirken bir hata oluştu'
-          try {
-            const data = await response.json()
-            if (data?.error) {
-              errorMessage = data.error
-            }
-          } catch {
-            // JSON parse edilemezse varsayılan mesajı kullan
-          }
-
-          // Siparişlere bağlı ürünler için özel durum
-          if (response.status === 409 && errorMessage === 'Ürün silinirken bir hata oluştu') {
-            errorMessage = 'Bu ürün daha önce verilen siparişlerde kullanıldığı için silinemez. Bunun yerine ürünü pasif hale getirebilirsiniz.'
-          }
-
-          showNotification('error', errorMessage)
-        }
-      } catch (error) {
-        showNotification('error', 'Ürün silinirken bir hata oluştu')
-      }
+        try {
+            await Promise.all(updates.map(u => adminFetch(`/api/products/${u.id}/sort-order`, { method: 'PUT', body: JSON.stringify({ sortOrder: u.sortOrder }) })))
+        } catch (e: any) { toast('Sıralama kaydedilemedi', 'error'); load() }
     }
-  }
 
-  // Toggle İşlemleri (Aktif/Pasif, Featured)
-  const handleToggle = async (productId: string, field: 'isActive' | 'isFeatured', currentValue: boolean) => {
-    // Optimistic update
-    const originalProducts = [...products]
-    setProducts(products.map(p => p.id === productId ? { ...p, [field]: !currentValue } : p))
-
-    try {
-        const token = localStorage.getItem('token')
-        if (!token) throw new Error('Auth error')
-
-        // API Endpoint belirle
-        const endpoint = field === 'isActive' 
-            ? `/api/products/${productId}/active` 
-            : `/api/products/${productId}/feature`
-        
-        const bodyKey = field === 'isActive' ? 'isActive' : 'isFeatured'
-
-        const response = await fetch(endpoint, {
-            method: 'PUT',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-            },
-            body: JSON.stringify({ [bodyKey]: !currentValue })
+    const remove = async (p: ProductRow) => {
+        const hasOrders = p.paidCount > 0 || p.paidVariationCount > 0
+        const ok = await confirm({
+            title: `"${p.name}" silinsin mi?`,
+            message: hasOrders
+                ? 'Bu ürünün geçmiş siparişleri olduğu için tamamen silinmez; sitede gizlenir ve "Silinmiş" sekmesine taşınır. Sipariş ve ödeme kayıtları korunur.'
+                : 'Ürün kalıcı olarak silinecek. Bu işlem geri alınamaz.',
+            confirmLabel: 'Sil',
+            tone: 'danger'
         })
-
-        if (!response.ok) throw new Error('Update failed')
-        
-        const message = field === 'isActive' 
-            ? (!currentValue ? 'Ürün aktif edildi' : 'Ürün pasif yapıldı')
-            : (!currentValue ? 'Ürün öne çıkarıldı' : 'Öne çıkarma kaldırıldı')
-            
-        showNotification('success', message)
-
-    } catch (error) {
-        // Revert on error
-        setProducts(originalProducts)
-        showNotification('error', 'Güncelleme başarısız oldu')
+        if (!ok) return
+        try {
+            await adminFetch(`/api/products/${p.id}`, { method: 'DELETE' })
+            toast('Ürün silindi')
+            load()
+        } catch (e: any) { toast(e.message, 'error') }
     }
-  }
 
-  // Sıralama güncelleme
-  const handleSortOrderChange = async (productId: string, newSortOrder: number) => {
-    try {
-      const token = localStorage.getItem('token')
-      if (!token) return
-
-      const response = await fetch(`/api/products/${productId}/sort-order`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ sortOrder: newSortOrder })
-      })
-
-      if (response.ok) {
-        setProducts(products.map(p => p.id === productId ? { ...p, sortOrder: newSortOrder } : p))
-      }
-    } catch (error) {
-      console.error('Error updating sort order', error)
-    }
-  }
-
-  if (isLoading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-      </div>
-    )
-  }
+        <div className="mx-auto max-w-6xl">
+            <PageHeader
+                title="Ürünler"
+                description="Sitede satılan ürünler. Satıra tıklayarak düzenleyin; yayın durumunu anahtarla değiştirin."
+                actions={<Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => router.push('/admin/products/new')}>Yeni ürün</Button>}
+            />
 
-  return (
-    <div className="space-y-6">
-      {/* Notification */}
-      {notification && (
-        <div className={`fixed top-4 right-4 z-50 p-4 rounded-lg shadow-lg text-white transition-all duration-300 transform translate-y-0 ${
-          notification.type === 'success' ? 'bg-green-600' : 'bg-red-600'
-        }`}>
-          {notification.message}
-        </div>
-      )}
+            <Card padded={false}>
+                <div className="flex flex-col gap-3 border-b border-slate-100 p-4 md:flex-row md:items-center md:justify-between">
+                    <Segmented<View>
+                        options={[
+                            { value: 'active', label: 'Yayında', count: counts.active },
+                            { value: 'inactive', label: 'Yayında değil', count: counts.inactive },
+                            { value: 'deleted', label: 'Silinmiş', count: counts.deleted }
+                        ]}
+                        value={view}
+                        onChange={setView}
+                    />
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                        {categories.length > 1 && (
+                            <select value={category} onChange={e => setCategory(e.target.value)}
+                                className="h-10 rounded-lg border-0 bg-white pl-3 pr-8 text-sm text-slate-700 ring-1 ring-inset ring-slate-200 focus:ring-2 focus:ring-slate-900/20">
+                                <option value="">Tüm kategoriler</option>
+                                {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                            </select>
+                        )}
+                        <SearchInput value={query} onChange={setQuery} placeholder="Ürün ara…" className="sm:w-64" />
+                    </div>
+                </div>
 
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 tracking-tight">Ürün Yönetimi</h1>
-          <p className="text-gray-500 mt-1">Toplam {products.length} ürün listeleniyor</p>
-        </div>
-        <Link
-          href="/admin/products/new"
-          className="bg-blue-600 text-white px-5 py-2.5 rounded-xl hover:bg-blue-700 transition-all shadow-sm hover:shadow flex items-center gap-2 font-medium"
-        >
-          <Plus className="h-5 w-5" />
-          Yeni Ürün Ekle
-        </Link>
-      </div>
-
-      {/* Filters & Search Bar */}
-      <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 space-y-4">
-        <div className="flex flex-col lg:flex-row gap-4">
-            {/* Search */}
-            <div className="flex-1 relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
-                <input 
-                    type="text" 
-                    placeholder="Ürün ara (isim, SKU, kategori)..." 
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2.5 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
-                />
-            </div>
-            
-            {/* Filters Group */}
-            <div className="flex flex-wrap gap-3">
-                <select 
-                    value={categoryFilter}
-                    onChange={(e) => setCategoryFilter(e.target.value)}
-                    className="px-3 py-2.5 border border-gray-200 rounded-lg bg-gray-50 hover:bg-white transition-colors focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer"
-                >
-                    <option value="all">Tüm Kategoriler</option>
-                    {uniqueCategories.map(c => <option key={c} value={c as string}>{c}</option>)}
-                </select>
-
-                <select 
-                    value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value)}
-                    className="px-3 py-2.5 border border-gray-200 rounded-lg bg-gray-50 hover:bg-white transition-colors focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer"
-                >
-                    <option value="all">Tüm Durumlar</option>
-                    <option value="active">Aktif</option>
-                    <option value="inactive">Pasif</option>
-                    <option value="featured">Öne Çıkan</option>
-                </select>
-
-                <select 
-                    value={stockFilter}
-                    onChange={(e) => setStockFilter(e.target.value)}
-                    className="px-3 py-2.5 border border-gray-200 rounded-lg bg-gray-50 hover:bg-white transition-colors focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer"
-                >
-                    <option value="all">Tüm Stoklar</option>
-                    <option value="inStock">Stokta Var</option>
-                    <option value="lowStock">Kritik Stok (&lt;10)</option>
-                    <option value="outOfStock">Tükendi</option>
-                </select>
-            </div>
-        </div>
-      </div>
-
-      {/* Products Table */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-                <thead className="bg-gray-50 border-b border-gray-100">
-                    <tr>
-                        <th className="px-6 py-4 font-semibold text-gray-600 w-20">Sıra</th>
-                        <th className="px-6 py-4 font-semibold text-gray-600">Ürün</th>
-                        <th className="px-6 py-4 font-semibold text-gray-600">Kategori</th>
-                        <th className="px-6 py-4 font-semibold text-gray-600 cursor-pointer hover:text-blue-600" onClick={() => { setSortBy('price'); setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc') }}>
-                            <div className="flex items-center gap-1">Fiyat <ArrowUpDown className="h-3 w-3" /></div>
-                        </th>
-                        <th className="px-6 py-4 font-semibold text-gray-600 cursor-pointer hover:text-blue-600" onClick={() => { setSortBy('stock'); setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc') }}>
-                            <div className="flex items-center gap-1">Stok <ArrowUpDown className="h-3 w-3" /></div>
-                        </th>
-                        <th className="px-6 py-4 font-semibold text-gray-600 text-center">Durum</th>
-                        <th className="px-6 py-4 font-semibold text-gray-600 text-center">Öne Çıkan</th>
-                        <th className="px-6 py-4 font-semibold text-gray-600 text-right">İşlemler</th>
-                    </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-50">
-                    {currentProducts.length > 0 ? (
-                        currentProducts.map((product) => (
-                            <tr key={product.id} className="hover:bg-blue-50/30 transition-colors group">
-                                <td className="px-6 py-4">
-                                    <input 
-                                        type="number" 
-                                        value={product.sortOrder}
-                                        onChange={(e) => handleSortOrderChange(product.id, parseInt(e.target.value) || 0)}
-                                        className="w-12 px-1 py-1 border rounded text-center text-xs text-gray-500 focus:ring-1 focus:ring-blue-500 outline-none"
-                                    />
-                                </td>
-                                <td className="px-6 py-4">
-                                    <div className="flex items-center gap-3">
-                                        <div className="h-12 w-12 rounded-lg bg-gray-100 flex-shrink-0 overflow-hidden border border-gray-200">
-                                            {product.images && product.images[0] ? (
-                                                <img src={product.images[0]} alt={product.name} className="h-full w-full object-cover" />
-                                            ) : (
-                                                <div className="h-full w-full flex items-center justify-center text-gray-400 text-xs">No Img</div>
+                {error ? (
+                    <EmptyState icon={<AlertTriangle className="h-6 w-6" />} title="Ürünler yüklenemedi" description={error} action={<Button onClick={load}>Tekrar dene</Button>} />
+                ) : !products ? (
+                    <TableSkeleton rows={6} />
+                ) : list.length === 0 ? (
+                    <EmptyState
+                        icon={<Package className="h-6 w-6" />}
+                        title={view === 'active' ? 'Yayında ürün yok' : 'Bu görünümde ürün yok'}
+                        action={view === 'active' ? <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => router.push('/admin/products/new')}>İlk ürünü ekle</Button> : undefined}
+                    />
+                ) : (
+                    <ul className="divide-y divide-slate-100">
+                        {list.map((p, i) => {
+                            const variable = p.productType === 'VARIABLE'
+                            const progress = variable && p.variationCount ? Math.round((p.paidVariationCount / p.variationCount) * 100) : 0
+                            return (
+                                <li key={p.id} className="group flex items-center gap-4 px-4 py-3.5 transition-colors hover:bg-slate-50/70 sm:px-5">
+                                    {view === 'active' && !query && !category && (
+                                        <div className="hidden flex-col sm:flex">
+                                            <button onClick={() => move(i, -1)} disabled={i === 0} className="rounded p-0.5 text-slate-300 hover:text-slate-600 disabled:invisible" aria-label="Yukarı taşı"><ChevronUp className="h-4 w-4" /></button>
+                                            <button onClick={() => move(i, 1)} disabled={i === list.length - 1} className="rounded p-0.5 text-slate-300 hover:text-slate-600 disabled:invisible" aria-label="Aşağı taşı"><ChevronDown className="h-4 w-4" /></button>
+                                        </div>
+                                    )}
+                                    <Link href={`/admin/products/${p.id}/edit`} className="flex min-w-0 flex-1 items-center gap-4">
+                                        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-slate-100 ring-1 ring-slate-200/70">
+                                            {p.image
+                                                ? <img src={p.image} alt="" className="h-full w-full object-cover" />
+                                                : <div className="flex h-full w-full items-center justify-center text-slate-300"><ImageIcon className="h-5 w-5" /></div>}
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                            <div className="flex items-center gap-2">
+                                                <p className="truncate font-medium text-slate-900">{p.name}</p>
+                                                {p.isFeatured && <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-400" />}
+                                            </div>
+                                            <p className="mt-0.5 text-xs text-slate-500">
+                                                {p.category?.name}
+                                                <span className="mx-1.5 text-slate-300">·</span>
+                                                {variable ? `${p.variationCount} seçenek` : `${p.paidCount} satış`}
+                                                {!variable && <><span className="mx-1.5 text-slate-300">·</span>{p.stock === -1 ? 'Sınırsız stok' : `${p.stock} stok`}</>}
+                                            </p>
+                                            {variable && p.variationCount > 0 && (
+                                                <div className="mt-2 flex max-w-xs items-center gap-2">
+                                                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                                                        <div className="h-full rounded-full bg-emerald-500" style={{ width: `${progress}%` }} />
+                                                    </div>
+                                                    <span className="whitespace-nowrap text-[11px] tabular-nums text-slate-500">{p.paidVariationCount}/{p.variationCount} ödedi</span>
+                                                </div>
                                             )}
                                         </div>
-                                        <div>
-                                            <div className="font-medium text-gray-900">{product.name}</div>
-                                            <div className="text-xs text-gray-500 font-mono">{product.sku || '-'}</div>
-                                        </div>
+                                    </Link>
+                                    <div className="hidden w-40 shrink-0 text-right md:block">
+                                        <p className="text-sm font-medium tabular-nums text-slate-900">
+                                            {p.minPrice === p.maxPrice ? formatTRY(p.minPrice) : `${formatTRY(p.minPrice)} – ${formatTRY(p.maxPrice)}`}
+                                        </p>
+                                        <p className="mt-0.5 text-xs tabular-nums text-slate-500">{p.revenue > 0 ? `${formatTRY(p.revenue)} tahsilat` : 'Henüz satış yok'}</p>
                                     </div>
-                                </td>
-                                <td className="px-6 py-4 text-gray-600">
-                                    <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-700">
-                                        {product.category?.name || 'Genel'}
-                                    </span>
-                                </td>
-                                <td className="px-6 py-4 font-medium text-gray-900">
-                                    ₺{product.price.toLocaleString('tr-TR')}
-                                </td>
-                                <td className="px-6 py-4">
-                                    {product.stock === -1 ? (
-                                        <span className="text-green-600 text-xs font-medium bg-green-50 px-2 py-1 rounded-full">Sınırsız</span>
-                                    ) : (
-                                        <span className={`font-medium ${product.stock === 0 ? 'text-red-600' : product.stock < 10 ? 'text-orange-600' : 'text-gray-700'}`}>
-                                            {product.stock}
-                                        </span>
-                                    )}
-                                </td>
-                                <td className="px-6 py-4 text-center">
-                                    <button 
-                                        onClick={() => handleToggle(product.id, 'isActive', product.isActive)}
-                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 ${
-                                            product.isActive ? 'bg-green-500' : 'bg-gray-200'
-                                        }`}
-                                    >
-                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition duration-200 ease-in-out ${
-                                            product.isActive ? 'translate-x-6' : 'translate-x-1'
-                                        }`} />
-                                    </button>
-                                </td>
-                                <td className="px-6 py-4 text-center">
-                                    <button 
-                                        onClick={() => handleToggle(product.id, 'isFeatured', product.isFeatured)}
-                                        className={`p-1.5 rounded-full transition-all ${
-                                            product.isFeatured ? 'bg-yellow-100 text-yellow-600' : 'text-gray-300 hover:bg-gray-100'
-                                        }`}
-                                    >
-                                        <Star className={`h-5 w-5 ${product.isFeatured ? 'fill-current' : ''}`} />
-                                    </button>
-                                </td>
-                                <td className="px-6 py-4 text-right">
-                                    <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                                        <Link href={`/products/${product.slug}`} target="_blank" className="p-2 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors" title="Görüntüle">
-                                            <Eye className="h-4 w-4" />
-                                        </Link>
-                                        <Link href={`/admin/products/${product.id}/edit`} className="p-2 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors" title="Düzenle">
-                                            <Edit className="h-4 w-4" />
-                                        </Link>
-                                        <button 
-                                            onClick={() => handleDeleteProduct(product.id)}
-                                            className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors" 
-                                            title="Sil"
-                                        >
-                                            <Trash2 className="h-4 w-4" />
-                                        </button>
+                                    <div className="flex shrink-0 items-center gap-1">
+                                        {p.deleted ? <Badge tone="gray">Silinmiş</Badge> : (
+                                            <>
+                                                <span className="hidden text-xs text-slate-400 lg:inline">{p.isActive ? 'Yayında' : 'Gizli'}</span>
+                                                <Toggle checked={p.isActive} onChange={() => toggle(p, 'isActive')} label="Yayında" />
+                                                <div className="ml-2 flex opacity-100 transition-opacity lg:opacity-0 lg:group-hover:opacity-100">
+                                                    <button onClick={() => toggle(p, 'isFeatured')} title={p.isFeatured ? 'Öne çıkarmayı kaldır' : 'Ana sayfada öne çıkar'}
+                                                        className={cx('rounded-lg p-2 hover:bg-slate-100', p.isFeatured ? 'text-amber-500' : 'text-slate-400')}>
+                                                        <Star className={cx('h-4 w-4', p.isFeatured && 'fill-amber-400')} />
+                                                    </button>
+                                                    <a href={`/products/${p.slug}`} target="_blank" rel="noreferrer" title="Sitede gör" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+                                                        <ExternalLink className="h-4 w-4" />
+                                                    </a>
+                                                    <Link href={`/admin/products/${p.id}/edit`} title="Düzenle" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+                                                        <Pencil className="h-4 w-4" />
+                                                    </Link>
+                                                    <button onClick={() => remove(p)} title="Sil" className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
+                                                        <Trash2 className="h-4 w-4" />
+                                                    </button>
+                                                </div>
+                                            </>
+                                        )}
                                     </div>
-                                </td>
-                            </tr>
-                        ))
-                    ) : (
-                        <tr>
-                            <td colSpan={8} className="px-6 py-12 text-center text-gray-500">
-                                <div className="flex flex-col items-center justify-center">
-                                    <Search className="h-10 w-10 text-gray-300 mb-3" />
-                                    <p>Aradığınız kriterlere uygun ürün bulunamadı.</p>
-                                </div>
-                            </td>
-                        </tr>
-                    )}
-                </tbody>
-            </table>
+                                </li>
+                            )
+                        })}
+                    </ul>
+                )}
+            </Card>
+            {dialog}
         </div>
-
-        {/* Footer / Pagination */}
-        {totalPages > 1 && (
-            <div className="bg-gray-50 px-6 py-4 border-t border-gray-100 flex items-center justify-between">
-                <div className="text-sm text-gray-500">
-                    Sayfa <span className="font-medium text-gray-900">{currentPage}</span> / {totalPages}
-                </div>
-                <div className="flex gap-2">
-                    <button 
-                        onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
-                        disabled={currentPage === 1}
-                        className="px-4 py-2 border border-gray-300 rounded-lg bg-white text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                    >
-                        Önceki
-                    </button>
-                    <button 
-                        onClick={() => setCurrentPage(Math.min(totalPages, currentPage + 1))}
-                        disabled={currentPage === totalPages}
-                        className="px-4 py-2 border border-gray-300 rounded-lg bg-white text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                    >
-                        Sonraki
-                    </button>
-                </div>
-            </div>
-        )}
-      </div>
-    </div>
-  )
+    )
 }

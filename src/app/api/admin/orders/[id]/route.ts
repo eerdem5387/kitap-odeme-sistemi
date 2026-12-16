@@ -13,7 +13,6 @@ export async function GET(
 
         const resolvedParams = await params
         const authHeader = request.headers.get('authorization')
-        console.log('Auth header:', authHeader)
 
         if (!authHeader || !authHeader.startsWith('Bearer ')) {
             console.log('Auth error: Invalid authorization header')
@@ -24,11 +23,9 @@ export async function GET(
         }
 
         const token = authHeader.substring(7)
-        console.log('Token:', token)
 
         // JWT token'ı doğrula
         const decodedToken = verifyToken(token)
-        console.log('Decoded token:', decodedToken)
 
         if (!decodedToken) {
             console.log('Token verification failed')
@@ -183,7 +180,6 @@ export async function PUT(
 
         const resolvedParams = await params
         const authHeader = request.headers.get('authorization')
-        console.log('Auth header:', authHeader)
 
         if (!authHeader || !authHeader.startsWith('Bearer ')) {
             console.log('Auth error: Invalid authorization header')
@@ -194,11 +190,9 @@ export async function PUT(
         }
 
         const token = authHeader.substring(7)
-        console.log('Token:', token)
 
         // JWT token'ı doğrula
         const decodedToken = verifyToken(token)
-        console.log('Decoded token:', decodedToken)
 
         if (!decodedToken) {
             console.log('Token verification failed')

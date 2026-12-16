@@ -2,6 +2,7 @@ import { ziraatPaymentService } from '@/lib/ziraat-payment'
 import { prisma } from '@/lib/prisma'
 import { emailService } from '@/lib/email'
 import { extractFailureReason, logPaymentFailure } from '@/lib/payment-failure-log'
+import { markOrderPaid, markOrderPaymentFailed } from '@/lib/order-payment'
 
 function pick(data: Record<string, any>, keys: string[]): string {
     for (const key of keys) {
@@ -11,67 +12,6 @@ function pick(data: Record<string, any>, keys: string[]): string {
         }
     }
     return ''
-}
-
-async function ensurePaymentRecord(params: {
-    orderId: string
-    amount: number
-    status: 'COMPLETED' | 'FAILED'
-    transactionId?: string | null
-    gatewayResponse: string
-}) {
-    const { orderId, amount, status, transactionId, gatewayResponse } = params
-
-    if (transactionId) {
-        const existingByTxn = await prisma.payment.findUnique({
-            where: { transactionId }
-        })
-        if (existingByTxn) {
-            if (existingByTxn.status !== status) {
-                await prisma.payment.update({
-                    where: { id: existingByTxn.id },
-                    data: { status, gatewayResponse, amount }
-                })
-            }
-            return existingByTxn.id
-        }
-    }
-
-    const existingCompleted = status === 'COMPLETED'
-        ? await prisma.payment.findFirst({
-            where: { orderId, status: 'COMPLETED' }
-        })
-        : null
-
-    if (existingCompleted) {
-        if (transactionId && !existingCompleted.transactionId) {
-            await prisma.payment.update({
-                where: { id: existingCompleted.id },
-                data: { transactionId, gatewayResponse }
-            })
-        }
-        return existingCompleted.id
-    }
-
-    try {
-        const created = await prisma.payment.create({
-            data: {
-                orderId,
-                amount,
-                method: 'CREDIT_CARD',
-                status,
-                transactionId: transactionId || null,
-                gatewayResponse
-            }
-        })
-        return created.id
-    } catch (error: any) {
-        if (transactionId && (error?.code === 'P2002' || String(error?.message || '').includes('Unique'))) {
-            const again = await prisma.payment.findUnique({ where: { transactionId } })
-            return again?.id || null
-        }
-        throw error
-    }
 }
 
 export type ZiraatCallbackResult = {
@@ -156,179 +96,108 @@ export async function processZiraatCallback(
     data: Record<string, any>,
     baseUrl: string
 ): Promise<ZiraatCallbackResult> {
-    const result = await ziraatPaymentService.verifyCallback(data)
     const orderRef = pick(data, ['oid', 'OID', 'ReturnOid', 'returnOid', 'OrderId', 'orderId'])
-    const authCode = pick(data, ['AuthCode', 'authCode', 'AUTHCODE'])
     const transId = pick(data, ['TransId', 'transId', 'TRANSID', 'HostRefNum', 'hostRefNum'])
     const amountRaw = pick(data, ['amount', 'Amount', 'AMOUNT']).replace(',', '.')
     const amount = Number(amountRaw || 0)
 
     if (!orderRef) {
-        return {
-            success: false,
-            acknowledge: false,
-            declined: false,
-            redirectUrl: `${baseUrl}/payment/fail?error=SiparisNoBulunamadi`
-        }
+        return { success: false, acknowledge: false, declined: false, redirectUrl: `${baseUrl}/payment/fail?error=SiparisNoBulunamadi` }
     }
 
     const existingOrder = await prisma.order.findFirst({
-        where: {
-            OR: [{ id: orderRef }, { orderNumber: orderRef }]
-        },
-        select: {
-            id: true,
-            paymentStatus: true,
-            status: true,
-            finalAmount: true,
-            user: { select: { email: true } }
-        }
+        where: { OR: [{ id: orderRef }, { orderNumber: orderRef }] },
+        select: { id: true, paymentStatus: true, finalAmount: true, user: { select: { email: true } } }
     })
-
     if (!existingOrder) {
+        return { success: false, acknowledge: false, declined: false, orderId: orderRef, redirectUrl: `${baseUrl}/payment/fail?error=SiparisBulunamadi` }
+    }
+    const orderId = existingOrder.id
+    const orderAmount = Number(existingOrder.finalAmount)
+    const safeData = redactCallback(data)
+
+    const result = await ziraatPaymentService.verifyCallback(data)
+
+    // İmzası doğrulanamayan cevap: siparişe dokunma, sadece kayıt düş
+    if (result.unverified) {
+        await logPaymentFailure({
+            orderId,
+            reason: 'Doğrulanamayan banka cevabı (imza uyuşmadı) — sipariş değiştirilmedi',
+            errorCode: 'UNVERIFIED',
+            source: 'ziraat_callback',
+            rawPayload: safeData
+        }).catch(() => null)
         return {
             success: false,
             acknowledge: false,
             declined: false,
-            orderId: orderRef,
-            redirectUrl: `${baseUrl}/payment/fail?error=SiparisBulunamadi`
-        }
-    }
-
-    const orderId = existingOrder.id
-
-    if (existingOrder.paymentStatus === 'COMPLETED') {
-        await ensurePaymentRecord({
             orderId,
-            amount: amount || Number(existingOrder.finalAmount),
-            status: 'COMPLETED',
-            transactionId: transId || null,
-            gatewayResponse: JSON.stringify({
-                ...data,
-                verify: result,
-                note: 'Idempotent callback; order already COMPLETED'
-            })
-        }).catch(() => null)
-
-        return {
-            success: true,
-            acknowledge: true,
-            declined: false,
-            orderId,
-            redirectUrl: `${baseUrl}/payment/success?orderId=${orderId}`
+            redirectUrl: existingOrder.paymentStatus === 'COMPLETED'
+                ? `${baseUrl}/payment/success?orderId=${orderId}`
+                : `${baseUrl}/payment/fail?orderId=${orderId}&error=${encodeURIComponent('Ödeme sonucu doğrulanamadı. Kartınızdan çekim yapıldıysa bizimle iletişime geçin.')}`
         }
     }
 
     if (result.success) {
-        const orderAmount = Number(existingOrder.finalAmount)
-        const amountMismatch =
-            amount > 0 &&
-            Number.isFinite(orderAmount) &&
-            Math.abs(amount - orderAmount) > 0.05
-
-        const notes = [
-            'Ziraat POS Onaylandı.',
-            authCode ? `AuthCode: ${authCode}` : null,
-            transId ? `TransId: ${transId}` : null,
-            result.hashValid === false ? 'UYARI: Hash doğrulanamadı fakat banka onayı alındı.' : null,
-            amountMismatch ? `UYARI: Tutar farkı (banka=${amount}, siparis=${orderAmount})` : null
-        ].filter(Boolean).join(' ')
-
-        await prisma.order.update({
-            where: { id: orderId },
-            data: {
-                paymentStatus: 'COMPLETED',
-                status: 'CONFIRMED',
-                notes
-            }
-        })
-
-        await ensurePaymentRecord({
+        const paid = await markOrderPaid({
             orderId,
             amount: amount || orderAmount,
-            status: 'COMPLETED',
-            transactionId: transId || `TX-${orderId}-${Date.now()}`,
-            gatewayResponse: JSON.stringify({
-                ...data,
-                verify: result
-            })
+            transactionId: transId || null,
+            gatewayResponse: data,
+            source: 'Ziraat POS'
         })
 
-        emailService.sendOrderStatusUpdate(
-            { id: orderId, user: existingOrder.user } as any,
-            existingOrder.user.email,
-            'CONFIRMED'
-        ).catch((e) => {
-            console.error('Email send error:', e)
-        })
-
-        return {
-            success: true,
-            acknowledge: true,
-            declined: false,
-            orderId,
-            redirectUrl: `${baseUrl}/payment/success?orderId=${orderId}`
+        if (paid.status === 'AMOUNT_MISMATCH') {
+            return {
+                success: false,
+                acknowledge: true,
+                declined: false,
+                orderId,
+                redirectUrl: `${baseUrl}/payment/fail?orderId=${orderId}&error=${encodeURIComponent('Ödeme tutarı sipariş tutarıyla uyuşmuyor. Lütfen bizimle iletişime geçin.')}`
+            }
         }
+
+        if (paid.status === 'PAID') {
+            emailService.sendOrderStatusUpdate(
+                { id: orderId, user: existingOrder.user } as any,
+                existingOrder.user.email,
+                'CONFIRMED'
+            ).catch((e) => console.error('Email send error:', e))
+        }
+
+        return { success: true, acknowledge: true, declined: false, orderId, redirectUrl: `${baseUrl}/payment/success?orderId=${orderId}` }
     }
 
-    // Eksik bildirim başarı değildir, başarısızlık da değildir. Siparişi FAILED yapma;
-    // NestPay aynı sonucu yaklaşık 5 dakikada bir yeniden gönderir.
+    if (existingOrder.paymentStatus === 'COMPLETED') {
+        // Ödenmiş sipariş başarısız bir denemeyle bozulmaz
+        return { success: true, acknowledge: true, declined: false, orderId, redirectUrl: `${baseUrl}/payment/success?orderId=${orderId}` }
+    }
+
+    // Eksik bildirim başarı da değildir başarısızlık da; NestPay yeniden gönderir.
     if (!result.bankDeclined) {
-        console.warn('Ziraat callback kesinleşmedi, sipariş bekletiliyor', {
-            orderId,
-            response: pick(data, ['Response', 'response']),
-            procReturnCode: pick(data, ['ProcReturnCode', 'procReturnCode']),
-            mdStatus: pick(data, ['mdStatus', 'MdStatus'])
-        })
-        return {
-            success: false,
-            acknowledge: false,
-            declined: false,
-            orderId,
-            redirectUrl: `${baseUrl}/payment/success?orderId=${orderId}&pending=1`
-        }
+        return { success: false, acknowledge: false, declined: false, orderId, redirectUrl: `${baseUrl}/payment/success?orderId=${orderId}&pending=1` }
     }
 
-    const extracted = extractFailureReason({
-        ...data,
-        error: result.error
-    })
+    const extracted = extractFailureReason({ ...data, error: result.error })
     const failureReason = extracted.reason || result.error || 'Ödeme işlemi başarısız oldu'
 
-    await prisma.order.update({
-        where: { id: orderId },
-        data: {
-            paymentStatus: 'FAILED',
-            notes: `Ziraat POS Hatası: ${failureReason}`
-        }
+    const failed = await markOrderPaymentFailed({
+        orderId,
+        amount: amount || orderAmount,
+        transactionId: transId || null,
+        gatewayResponse: { ...data, error: failureReason }
     })
-
-    try {
-        await ensurePaymentRecord({
-            orderId,
-            amount: amount || Number(existingOrder.finalAmount),
-            status: 'FAILED',
-            transactionId: transId || null,
-            gatewayResponse: JSON.stringify({
-                ...data,
-                error: result.error,
-                failureReason,
-                verify: result
-            })
-        })
-    } catch {}
+    if (failed === 'IGNORED_ALREADY_PAID') {
+        return { success: true, acknowledge: true, declined: false, orderId, redirectUrl: `${baseUrl}/payment/success?orderId=${orderId}` }
+    }
 
     await logPaymentFailure({
         orderId,
         reason: failureReason,
         errorCode: extracted.errorCode,
         source: 'ziraat_callback',
-        rawPayload: {
-            ...data,
-            verifyError: result.error,
-            verify: result
-        }
-    })
+        rawPayload: safeData
+    }).catch(() => null)
 
     return {
         success: false,
@@ -337,6 +206,13 @@ export async function processZiraatCallback(
         orderId,
         redirectUrl: `${baseUrl}/payment/fail?orderId=${orderId}&error=${encodeURIComponent(failureReason)}`
     }
+}
+
+const SENSITIVE_KEYS = /^(hash|cavv|md|xid|digest|cardholdername|eci)$/i
+function redactCallback(data: Record<string, any>): Record<string, any> {
+    const out: Record<string, any> = {}
+    for (const [k, v] of Object.entries(data)) out[k] = SENSITIVE_KEYS.test(k) ? '***' : v
+    return out
 }
 
 export function parseCallbackBody(input: FormData | URLSearchParams): Record<string, string> {
