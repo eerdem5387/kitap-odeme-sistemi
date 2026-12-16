@@ -8,7 +8,6 @@ import { prisma } from './prisma'
  * - Ödenmiş (COMPLETED) bir sipariş asla geri "FAILED/PENDING" yapılmaz.
  * - Aynı işlem iki kez gelirse (tarayıcı + banka sunucu bildirimi) ikinci çağrı hiçbir şeyi değiştirmez.
  * - Bankadan gelen tutar sipariş tutarıyla uyuşmazsa sipariş onaylanmaz, admin kontrolü için işaretlenir.
- * - Ödeme onaylanınca öğrencinin (varyasyonun) stoğu düşürülür; böylece aynı öğrenci için tekrar ödeme alınmaz.
  */
 
 const SYSTEM_TAG = '[SİSTEM]'
@@ -101,42 +100,9 @@ export async function markOrderPaid(input: MarkPaidInput): Promise<MarkPaidResul
             return { status: 'ALREADY_PAID' as const, orderId: order.id }
         }
 
-        // Stok düş: öğrenci (varyasyon) bir kez ödendikten sonra tekrar ödenemez
-        let duplicateStudents = 0
-        for (const item of order.items) {
-            if (item.variationId) {
-                const v = await tx.productVariation.findUnique({ where: { id: item.variationId }, select: { stock: true } })
-                if (v && v.stock !== -1) {
-                    if (v.stock < item.quantity) duplicateStudents++
-                    await tx.productVariation.update({
-                        where: { id: item.variationId },
-                        data: { stock: Math.max(v.stock - item.quantity, 0) }
-                    })
-                }
-            } else {
-                const p = await tx.product.findUnique({ where: { id: item.productId }, select: { stock: true } })
-                if (p && p.stock !== -1) {
-                    await tx.product.update({
-                        where: { id: item.productId },
-                        data: { stock: Math.max(p.stock - item.quantity, 0) }
-                    })
-                }
-            }
-        }
+        // Not: Öğrenciler için düzenli ödeme alındığından ödeme sonrası stok düşülmez.
 
-        if (duplicateStudents > 0) {
-            await tx.order.update({
-                where: { id: order.id },
-                data: {
-                    notes: appendSystemNote(
-                        order.notes,
-                        'Mükerrer ödeme olabilir: bu öğrenci için daha önce ödeme alınmış. Kontrol edip gerekirse iade edin.'
-                    )
-                }
-            })
-        }
-
-        return { status: 'PAID' as const, orderId: order.id, duplicateStudents }
+        return { status: 'PAID' as const, orderId: order.id, duplicateStudents: 0 }
     }, TX_OPTIONS)
 }
 

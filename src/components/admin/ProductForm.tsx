@@ -195,7 +195,7 @@ export default function ProductForm({ productId }: { productId?: string }) {
             if (isEdit) {
                 const r = await adminFetch<any>(`/api/products/${productId}`, { method: 'PUT', body: JSON.stringify(payload) })
                 const s = r._summary
-                if (s?.protectedCount) toast(`${s.protectedCount} seçenek ödemesi alındığı için silinmedi`, 'info')
+                if (s?.protectedCount) toast(`${s.protectedCount} seçenek ödeme geçmişi olduğu için silinmedi`, 'info')
                 toast('Değişiklikler kaydedildi')
                 setInitial(JSON.stringify(form))
                 router.refresh()
@@ -218,7 +218,7 @@ export default function ProductForm({ productId }: { productId?: string }) {
         if (t === form.productType) return
         if (t === 'SIMPLE' && form.variations.length > 0) {
             if (paidIds.size > 0) {
-                toast('Ödemesi alınmış seçenekler olduğu için tek fiyata çevrilemez', 'error')
+                toast('Ödeme geçmişi olan seçenekler olduğu için tek fiyata çevrilemez', 'error')
                 return
             }
             const ok = await confirm({
@@ -380,7 +380,7 @@ export default function ProductForm({ productId }: { productId?: string }) {
                             <SectionTitle title="Özet" />
                             <dl className="space-y-2 text-sm">
                                 <div className="flex justify-between"><dt className="text-slate-500">Seçenek</dt><dd className="font-medium tabular-nums">{form.variations.length}</dd></div>
-                                {paidIds.size > 0 && <div className="flex justify-between"><dt className="text-slate-500">Ödemesi alınan</dt><dd className="font-medium tabular-nums text-emerald-600">{form.variations.filter(v => v.id && paidIds.has(v.id)).length}</dd></div>}
+                                {paidIds.size > 0 && <div className="flex justify-between"><dt className="text-slate-500">Ödeme geçmişi olan</dt><dd className="font-medium tabular-nums text-emerald-600">{form.variations.filter(v => v.id && paidIds.has(v.id)).length}</dd></div>}
                                 <div className="flex justify-between"><dt className="text-slate-500">Fiyat aralığı</dt><dd className="font-medium tabular-nums">{priceRange(form.variations)}</dd></div>
                             </dl>
                         </Card>
@@ -552,7 +552,7 @@ function VariationEditor({ optionName, onOptionName, optionNameError, rows, onRo
         const skipped = selected.size - deletable.length
         onRows(rows.filter(r => !(selected.has(r.key) && !isPaid(r))))
         setSelected(new Set())
-        toast(skipped ? `${deletable.length} seçenek kaldırıldı, ödemesi alınan ${skipped} seçenek korundu` : `${deletable.length} seçenek kaldırıldı`)
+        toast(skipped ? `${deletable.length} seçenek kaldırıldı, ödeme geçmişi olan ${skipped} seçenek korundu` : `${deletable.length} seçenek kaldırıldı`)
     }
 
     const addRow = () => {
@@ -648,7 +648,7 @@ function VariationEditor({ optionName, onOptionName, optionNameError, rows, onRo
             {error && <p className="mt-2 text-sm text-rose-600">{error}</p>}
             {paidIds.size > 0 && (
                 <p className="mt-3 flex items-center gap-1.5 text-xs text-slate-500">
-                    <Lock className="h-3.5 w-3.5" /> Ödemesi alınmış seçenekler silinemez; böylece ödeme geçmişi korunur.
+                    <Lock className="h-3.5 w-3.5" /> Ödeme geçmişi olan seçenekler silinemez (eski ödemeler o öğrenciden kopmasın diye). Satışı kapatmak için stoğu 0 yapın.
                 </p>
             )}
         </div>
@@ -672,7 +672,7 @@ const VariationLine = memo(function VariationLine({ row, paid, duplicate, select
                     className={cx(cell, 'min-w-0 flex-1', duplicate && 'ring-amber-300')}
                     title={duplicate ? 'Bu ad listede birden fazla var' : undefined}
                 />
-                {paid && <Badge tone="green" className="hidden shrink-0 sm:inline-flex">Ödendi</Badge>}
+                {paid && <Badge tone="gray" dot={false} className="hidden shrink-0 sm:inline-flex">Ödeme geçmişi var</Badge>}
                 {row.extra.length > 0 && <span className="hidden truncate text-xs text-slate-400 md:inline">{row.extra.map(e => e.value).join(' / ')}</span>}
             </div>
             <div className="relative">
@@ -691,13 +691,13 @@ const VariationLine = memo(function VariationLine({ row, paid, duplicate, select
                     const v = e.target.value.trim()
                     onChange(row.key, { stock: v === '∞' || v === '-' || v === '-1' ? '-1' : v.replace(/[^0-9]/g, '') })
                 }}
-                title={paid ? 'Ödemesi alındı. 0 = tekrar ödenemez' : '1: satışta, 0: kapalı, ∞: sınırsız'}
+                title="1: satışta, 0: kapalı, ∞: sınırsız"
                 className={cx(cell, 'text-center tabular-nums')}
             />
             <button
                 onClick={() => onRemove(row.key)}
                 disabled={paid}
-                title={paid ? 'Ödemesi alındığı için silinemez' : 'Kaldır'}
+                title={paid ? 'Ödeme geçmişi olduğu için silinemez' : 'Kaldır'}
                 className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-300"
             >
                 {paid ? <Lock className="h-3.5 w-3.5" /> : <Trash2 className="h-4 w-4" />}

@@ -15,7 +15,7 @@ export const STATE_META: Record<PaymentViewState, StateMeta> = {
     PAID_DUPLICATE: {
         label: 'Mükerrer ödeme',
         tone: 'violet',
-        action: 'Aynı öğrenci için birden fazla ödeme alınmış. Ziraat Sanal POS panelinden fazla olanı iade edin.'
+        action: 'Aynı öğrenci için kısa süre içinde iki ödeme alınmış. Gerçekten fazlaysa Ziraat Sanal POS panelinden iade edin.'
     },
     PAID_IN_OTHER_ORDER: {
         label: 'Başka siparişte ödendi',

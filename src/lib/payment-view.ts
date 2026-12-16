@@ -43,6 +43,8 @@ const ABANDON_AFTER_MS = 30 * 60 * 1000
 // Bu yüzden onlarda "başka siparişte ödendi" eşleşmesi sadece kısa süre içindeki sonraki ödemeye bakar
 // ve mükerrer ödeme uyarısı verilmez.
 const SIMPLE_RETRY_WINDOW_MS = 3 * 24 * 60 * 60 * 1000
+// Aynı öğrenci için düzenli (ör. aylık) ödeme alınır. Bu yüzden iki ödeme ancak bu kadar yakınsa mükerrer sayılır.
+const DUPLICATE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 
 export function normalizeName(name: string) {
     return name.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR')
@@ -99,7 +101,9 @@ export function computePaymentViews<T extends OrderLike>(orders: T[]): Map<strin
     const coveringPaid = (o: OrderLike, it: { productId: string; variationId: string | null }) => {
         const { key, strong } = itemKey(o, it)
         const created = new Date(o.createdAt).getTime()
-        const strongMatches = strong ? (paidBy.get(key) || []).map(x => x.orderNumber) : []
+        // Başarısız denemeden sonraki kısa süre içinde yapılan ödeme onu karşılar (eski dönem ödemeleri karşılamaz)
+        const inWindow = (x: { at: number }) => x.at >= created && x.at - created <= SIMPLE_RETRY_WINDOW_MS
+        const strongMatches = strong ? (paidBy.get(key) || []).filter(inWindow).map(x => x.orderNumber) : []
         if (strongMatches.length || it.variationId) return strongMatches
         // Aynı veli aynı ürünü kısa süre içinde ödediyse bu deneme de karşılanmış sayılır
         return (paidBy.get(weakKey(o, it)) || [])
@@ -126,13 +130,16 @@ export function computePaymentViews<T extends OrderLike>(orders: T[]): Map<strin
             for (const it of o.items) {
                 const { key, strong } = itemKey(o, it)
                 if (!strong) continue // mükerrer kontrolü sadece öğrencisi belli kalemlerde
-                for (const x of paidBy.get(key) || []) if (x.orderNumber !== o.orderNumber) others.add(x.orderNumber)
+                const at = new Date(o.createdAt).getTime()
+                for (const x of paidBy.get(key) || []) {
+                    if (x.orderNumber !== o.orderNumber && Math.abs(x.at - at) <= DUPLICATE_WINDOW_MS) others.add(x.orderNumber)
+                }
             }
             if (others.size > 0) {
                 views.set(o.id, {
                     state: 'PAID_DUPLICATE',
                     label: 'Mükerrer ödeme',
-                    detail: 'Aynı öğrenci için başka siparişte de ödeme alınmış. Kontrol edip gerekirse iade edin.',
+                    detail: 'Aynı öğrenci için bir hafta içinde başka bir ödeme daha alınmış. Kontrol edip gerekirse iade edin.',
                     relatedOrderNumbers: Array.from(others)
                 })
             } else {

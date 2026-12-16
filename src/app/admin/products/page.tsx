@@ -162,7 +162,6 @@ export default function AdminProductsPage() {
                     <ul className="divide-y divide-slate-100">
                         {list.map((p, i) => {
                             const variable = p.productType === 'VARIABLE'
-                            const progress = variable && p.variationCount ? Math.round((p.paidVariationCount / p.variationCount) * 100) : 0
                             return (
                                 <li key={p.id} className="group flex items-center gap-4 px-4 py-3.5 transition-colors hover:bg-slate-50/70 sm:px-5">
                                     {view === 'active' && !query && !category && (
@@ -186,16 +185,9 @@ export default function AdminProductsPage() {
                                                 {p.category?.name}
                                                 <span className="mx-1.5 text-slate-300">·</span>
                                                 {variable ? `${p.variationCount} seçenek` : `${p.paidCount} satış`}
+                                                {variable && p.paidCount > 0 && <><span className="mx-1.5 text-slate-300">·</span>{p.paidCount} ödeme</>}
                                                 {!variable && <><span className="mx-1.5 text-slate-300">·</span>{p.stock === -1 ? 'Sınırsız stok' : `${p.stock} stok`}</>}
                                             </p>
-                                            {variable && p.variationCount > 0 && (
-                                                <div className="mt-2 flex max-w-xs items-center gap-2">
-                                                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
-                                                        <div className="h-full rounded-full bg-emerald-500" style={{ width: `${progress}%` }} />
-                                                    </div>
-                                                    <span className="whitespace-nowrap text-[11px] tabular-nums text-slate-500">{p.paidVariationCount}/{p.variationCount} ödedi</span>
-                                                </div>
-                                            )}
                                         </div>
                                     </Link>
                                     <div className="hidden w-40 shrink-0 text-right md:block">
