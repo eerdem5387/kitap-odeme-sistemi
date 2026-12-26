@@ -6,6 +6,7 @@ import { useSearchParams, useRouter } from 'next/navigation'
 import { useEffect, useState, useRef } from 'react'
 import { CheckCircle, Printer, ArrowRight, MapPin, Mail, Phone, Clock } from 'lucide-react'
 import { cartService } from '@/lib/cart-service'
+import { SHOPPING_ENABLED } from '@/lib/shop-status'
 import { isClient } from '@/lib/browser-utils'
 
 interface OrderItem {
@@ -183,12 +184,14 @@ export default function PaymentSuccessPage() {
                 Sayfayı kapatabilirsiniz, ödeme ayrıca kayda geçecektir.
                 Sipariş No: <strong>#{order.orderNumber}</strong>
               </p>
+              {SHOPPING_ENABLED && (
               <button
                 onClick={() => router.push(`/payment/${order.id}`)}
                 className="mt-4 inline-flex items-center px-4 py-2 bg-blue-600 text-white rounded-lg"
               >
                 Ödemeyi tekrar dene
               </button>
+              )}
             </>
           )}
         </div>

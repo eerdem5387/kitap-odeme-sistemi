@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { SHOPPING_ENABLED, SHOPPING_CLOSED_MESSAGE } from '@/lib/shop-status'
 import { verifyToken } from '@/lib/auth'
 import { emailService } from '@/lib/email'
 import { handleApiError, UnauthorizedError, NotFoundError, ValidationError, requireAuth, validateRequest } from '@/lib/error-handler'
@@ -83,6 +84,10 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+    if (!SHOPPING_ENABLED) {
+        return NextResponse.json({ error: SHOPPING_CLOSED_MESSAGE }, { status: 403 })
+    }
+
     try {
         const authHeader = request.headers.get('authorization')
 

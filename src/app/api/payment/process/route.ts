@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { SHOPPING_ENABLED, SHOPPING_CLOSED_MESSAGE } from '@/lib/shop-status'
 import { verifyToken } from '@/lib/auth'
 import { z } from 'zod'
 import { amountsMatch } from '@/lib/order-payment'
@@ -17,6 +18,10 @@ const paymentSchema = z.object({
 })
 
 export async function POST(request: NextRequest) {
+    if (!SHOPPING_ENABLED) {
+        return NextResponse.json({ error: SHOPPING_CLOSED_MESSAGE }, { status: 403 })
+    }
+
     try {
         console.log('=== PAYMENT PROCESS API CALLED ===')
 

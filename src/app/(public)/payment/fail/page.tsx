@@ -4,6 +4,7 @@ export const dynamic = 'force-dynamic'
 
 import { useEffect, useState } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
+import { SHOPPING_ENABLED } from '@/lib/shop-status'
 
 export default function PaymentFailPage() {
   const searchParams = useSearchParams()
@@ -62,14 +63,16 @@ export default function PaymentFailPage() {
         </h1>
         <p className="text-gray-600 mb-4">
           {bankRejected
-            ? 'Banka işlemi reddetti. Kartınızdan çekim olmadıysa aynı siparişle tekrar deneyebilirsiniz.'
+            ? (SHOPPING_ENABLED
+                ? 'Banka işlemi reddetti. Kartınızdan çekim olmadıysa aynı siparişle tekrar deneyebilirsiniz.'
+                : 'Banka işlemi reddetti. Alışveriş şu anda kapalı olduğu için yeniden ödeme yapılamaz.')
             : 'Kart çekimi bankada görünüyorsa kayıt birkaç dakika içinde otomatik oluşur. Bu ekran başarısız ödeme demek değildir.'}
         </p>
         {error && bankRejected && (
           <p className="text-sm text-red-600 mb-6">Hata: {decodeURIComponent(error)}</p>
         )}
         <div className="flex flex-col sm:flex-row gap-3 justify-center">
-          {orderId ? (
+          {SHOPPING_ENABLED && (orderId ? (
             <button
               onClick={() => router.push(`/payment/${orderId}`)}
               className="bg-blue-600 text-white px-6 py-3 rounded-lg font-medium hover:bg-blue-700 transition-colors"
@@ -83,7 +86,7 @@ export default function PaymentFailPage() {
             >
               Ödemeyi tekrar dene
             </button>
-          )}
+          ))}
           <button
             onClick={() => router.push('/products')}
             className="bg-gray-100 text-gray-800 px-6 py-3 rounded-lg font-medium hover:bg-gray-200 transition-colors"

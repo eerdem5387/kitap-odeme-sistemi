@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { Search, Menu, X, ShoppingCart, User, LogIn, LogOut, Package } from 'lucide-react'
 import { safeLocalStorage, safeWindow } from '@/lib/browser-utils'
 import { cartService } from '@/lib/cart-service'
+import { SHOPPING_ENABLED } from '@/lib/shop-status'
 
 interface HeaderProps {
   siteName?: string
@@ -121,6 +122,7 @@ export default function Header({ siteName = 'Levent Kolej Ürün Hizmeti' }: Hea
                   <div className="tgmenu__action flex-shrink-0">
                     <ul className="flex items-center space-x-2 sm:space-x-4">
                       {/* Cart Icon */}
+                      {SHOPPING_ENABLED && (
                       <li>
                         <Link 
                           href="/cart" 
@@ -135,6 +137,7 @@ export default function Header({ siteName = 'Levent Kolej Ürün Hizmeti' }: Hea
                           )}
                         </Link>
                       </li>
+                      )}
 
                       {/* User Menu */}
                       {user ? (
@@ -267,6 +270,7 @@ export default function Header({ siteName = 'Levent Kolej Ürün Hizmeti' }: Hea
                   <div className="tgmenu__action mt-8">
                     <ul className="space-y-4">
                       {/* Mobile Cart */}
+                      {SHOPPING_ENABLED && (
                       <li>
                         <Link href="/cart" onClick={() => setMobileMenuOpen(false)} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors">
                           <span className="flex items-center text-gray-700">
@@ -280,6 +284,7 @@ export default function Header({ siteName = 'Levent Kolej Ürün Hizmeti' }: Hea
                           )}
                         </Link>
                       </li>
+                      )}
 
                       {/* Mobile User Menu */}
                       {user ? (
@@ -358,6 +363,7 @@ export default function Header({ siteName = 'Levent Kolej Ürün Hizmeti' }: Hea
           <span className="text-xs font-medium text-gray-600">Ürünler</span>
         </Link>
 
+        {SHOPPING_ENABLED && (
         <Link
           href="/cart"
           className="relative flex flex-col items-center justify-center flex-1 min-h-[44px] touch-manipulation active:bg-gray-50 rounded-lg transition-colors"
@@ -371,6 +377,7 @@ export default function Header({ siteName = 'Levent Kolej Ürün Hizmeti' }: Hea
           )}
           <span className="text-xs font-medium text-gray-600">Sepetim</span>
         </Link>
+        )}
 
         {user ? (
           <Link

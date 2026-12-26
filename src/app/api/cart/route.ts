@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { SHOPPING_ENABLED, SHOPPING_CLOSED_MESSAGE } from '@/lib/shop-status'
 import { z } from 'zod'
 import { handleApiError, NotFoundError, ValidationError, validateRequest } from '@/lib/error-handler'
 
@@ -20,6 +21,10 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+    if (!SHOPPING_ENABLED) {
+        return NextResponse.json({ error: SHOPPING_CLOSED_MESSAGE }, { status: 403 })
+    }
+
     try {
         const body = await request.json()
         const { productId, quantity } = validateRequest(cartItemSchema, body)
@@ -52,6 +57,10 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
+    if (!SHOPPING_ENABLED) {
+        return NextResponse.json({ error: SHOPPING_CLOSED_MESSAGE }, { status: 403 })
+    }
+
     try {
         const body = await request.json()
         const { productId, quantity } = validateRequest(cartItemSchema, body)

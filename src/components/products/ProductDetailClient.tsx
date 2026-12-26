@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { ShoppingCart, ChevronDown } from 'lucide-react'
 import { safeDocument, isClient } from '@/lib/browser-utils'
 import { cartService } from '@/lib/cart-service'
+import { SHOPPING_ENABLED, SHOPPING_CLOSED_MESSAGE } from '@/lib/shop-status'
 import { useToast } from '@/hooks/useToast'
 import Toast from '@/components/ui/Toast'
 
@@ -271,6 +272,7 @@ export default function ProductDetailClient({ product }: ProductDetailClientProp
                 </span>
                 {product.productType === 'SIMPLE' &&
                   product.comparePrice &&
+                  product.comparePrice > product.price &&
                   !selectedVariation && (
                     <span className="text-xl text-gray-500 line-through">
                       ₺{Number(product.comparePrice).toLocaleString('tr-TR')}
@@ -319,6 +321,12 @@ export default function ProductDetailClient({ product }: ProductDetailClientProp
                   </>
                 )}
               </div>
+            </div>
+          )}
+
+          {!SHOPPING_ENABLED && (
+            <div className="bg-gray-100 border border-gray-200 rounded-xl p-4 text-sm font-medium text-gray-700">
+              {SHOPPING_CLOSED_MESSAGE}
             </div>
           )}
 
@@ -486,6 +494,7 @@ export default function ProductDetailClient({ product }: ProductDetailClientProp
                     )}
 
                     {/* Miktar ve sepete ekleme */}
+                    {SHOPPING_ENABLED && (
                     <div className="flex flex-col sm:flex-row gap-3">
                       <div className="flex items-center border-2 border-gray-300 rounded-xl overflow-hidden bg-white">
                         <button
@@ -536,8 +545,9 @@ export default function ProductDetailClient({ product }: ProductDetailClientProp
                         {selectedVariation ? 'Sepete Ekle' : 'Lütfen tüm seçenekleri seçin'}
                       </button>
                     </div>
+                    )}
                     
-                    {!selectedVariation && (
+                    {SHOPPING_ENABLED && !selectedVariation && (
                       <div className="bg-amber-50 border-2 border-amber-200 rounded-xl p-4">
                         <div className="flex items-start gap-3">
                           <svg className="h-5 w-5 text-amber-600 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
@@ -557,7 +567,7 @@ export default function ProductDetailClient({ product }: ProductDetailClientProp
                   </div>
                 )}
               </div>
-            ) : (
+            ) : SHOPPING_ENABLED && (
               <div className="flex space-x-4">
                 <div className="flex items-center border border-gray-300 rounded-lg">
                   <button

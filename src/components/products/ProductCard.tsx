@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { ShoppingCart, Search } from 'lucide-react'
 import { isClient } from '@/lib/browser-utils'
 import { cartService } from '@/lib/cart-service'
+import { SHOPPING_ENABLED } from '@/lib/shop-status'
 import { useToast } from '@/hooks/useToast'
 import Toast from '@/components/ui/Toast'
 
@@ -129,7 +130,7 @@ export default function ProductCard({ product }: ProductCardProps) {
                 <span className="text-lg sm:text-xl lg:text-2xl font-bold text-gray-900">
                   ₺{Number(product.price).toLocaleString('tr-TR')}
                 </span>
-                {product.comparePrice && (
+                {product.comparePrice && product.comparePrice > product.price && (
                   <span className="text-xs sm:text-sm text-gray-500 line-through bg-gray-100 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded">
                     ₺{Number(product.comparePrice).toLocaleString('tr-TR')}
                   </span>
@@ -138,6 +139,10 @@ export default function ProductCard({ product }: ProductCardProps) {
             )}
           </div>
           
+          {!SHOPPING_ENABLED && (
+            <p className="text-xs sm:text-sm font-medium text-gray-500">Satışa kapalı</p>
+          )}
+          {SHOPPING_ENABLED && (
           <button 
             onClick={handleAddToCart}
             className={`w-full px-4 sm:px-6 py-2.5 sm:py-3 rounded-lg sm:rounded-xl text-xs sm:text-sm font-bold transition-all duration-300 flex items-center justify-center transform active:scale-95 hover:scale-105 touch-manipulation min-h-[44px] ${
@@ -158,6 +163,7 @@ export default function ProductCard({ product }: ProductCardProps) {
               </>
             )}
           </button>
+          )}
         </div>
         
         {product.productType === 'VARIABLE' && (
